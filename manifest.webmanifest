@@ -1,0 +1,19 @@
+{
+  "id": "./",
+  "lang": "ru",
+  "name": "Фиолетовый луч",
+  "short_name": "Фиолетовый луч",
+  "description": "Спаси Питер за одну песню. Аркада под трек chaoswife feat. лун-лун.",
+  "start_url": "./",
+  "scope": "./",
+  "display_override": ["fullscreen", "standalone"],
+  "display": "fullscreen",
+  "orientation": "any",
+  "theme_color": "#160A3A",
+  "background_color": "#160A3A",
+  "icons": [
+    { "src": "./assets/icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "./assets/icon-512.png", "type": "image/png", "sizes": "512x512" },
+    { "src": "./assets/icon-180.png", "type": "image/png", "sizes": "180x180" }
+  ]
+}

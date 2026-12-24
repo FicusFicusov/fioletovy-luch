@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#160A3A">
+  <title>Фиолетовый луч</title>
+  <meta name="description" content="Отбивай розовые лучи в такт песне chaoswife feat. лун-лун. Спаси Питер за одну песню!">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://ficusficusov.github.io/fioletovy-luch/">
+  <meta property="og:title" content="Фиолетовый луч">
+  <meta property="og:description" content="Спаси Питер за одну песню. Аркада под трек chaoswife feat. лун-лун.">
+  <meta property="og:image" content="https://ficusficusov.github.io/fioletovy-luch/assets/og.jpg">
+  <meta property="og:image:alt" content="Фиолетовый луч над Петербургом">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Фиолетовый луч">
+  <meta name="twitter:description" content="Спаси Питер за одну песню. Аркада под трек chaoswife feat. лун-лун.">
+  <meta name="twitter:image" content="https://ficusficusov.github.io/fioletovy-luch/assets/og.jpg">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./assets/icon-192.png">
+  <link rel="apple-touch-icon" href="./assets/icon-180.png">
+  <link rel="preload" href="./assets/luch.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./css/style.css">
+  <link rel="modulepreload" href="./js/main.js">
+  <link rel="modulepreload" href="./js/song.js">
+  <link rel="modulepreload" href="./js/audio.js">
+  <link rel="modulepreload" href="./js/sim.js">
+  <link rel="modulepreload" href="./js/gfx.js">
+  <link rel="modulepreload" href="./js/view.js">
+  <link rel="modulepreload" href="./js/fx.js">
+  <link rel="modulepreload" href="./js/art.js">
+  <link rel="modulepreload" href="./js/scenes.js">
+  <link rel="modulepreload" href="./js/font.js">
+  <link rel="modulepreload" href="./js/glyphs.js">
+  <link rel="modulepreload" href="./js/input.js">
+  <link rel="modulepreload" href="./js/ui.js">
+  <link rel="modulepreload" href="./js/share.js">
+  <script>
+    // Плохая сеть: файл игры не дошёл — пробуем ещё дважды, потом говорим словами.
+    function luchRetry() {
+      let n = 9; try { n = +sessionStorage.luch || 0; sessionStorage.luch = n + 1; } catch {}
+      if (n < 2) return setTimeout(() => location.reload(), 700);
+      try { sessionStorage.removeItem('luch'); } catch {}
+      const b = document.getElementById('play'); b.textContent = 'ЗАГРУЗИТЬ ЕЩЁ РАЗ'; b.disabled = false; b.onclick = () => location.reload();
+    }
+  </script>
+  <script type="module" src="./js/main.js" onload="try{sessionStorage.removeItem('luch')}catch{}" onerror="luchRetry()"></script>
+</head>
+<body data-state="loading">
+  <main>
+    <div id="arena"><canvas id="game" aria-label="Фиолетовый луч. Набережная Петербурга"></canvas></div>
+
+    <section id="title" aria-labelledby="logo">
+      <h1 id="logo" aria-label="Фиолетовый луч">
+        ФИОЛЕТОВЫЙ
+        <svg id="ray" viewBox="20 120 900 810" fill="none" stroke="currentColor" stroke-width="24"
+             stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+          <path pathLength="1" d="M128 468 L112 500 L122 535 L155 557 L185 537 L200 480 L208 340 L214 220 L228 160 L298 166 L300 260 L290 380 L290 455"/>
+          <path pathLength="1" d="M352 185 L346 250 L358 330 L385 385 L440 405"/>
+          <path pathLength="1" id="star" d="M285 640 L440 405 L610 145 L622 220 L690 155 L685 245 L770 222 L650 350 L480 500 L330 660 L390 785 L310 770 L290 855 L262 790 L135 910 L212 750 L45 785 L170 680 L160 605 L212 630 L242 562 Z"/>
+          <path pathLength="1" d="M800 230 L690 335 L640 420 L660 455 L720 465 L850 435 M885 230 L868 340 L855 430 L850 620"/>
+        </svg>
+      </h1>
+      <div class="start">
+        <div id="heroes" role="radiogroup" aria-label="Выбери героя">
+          <button type="button" role="radio" data-hero="speed" aria-checked="true" aria-label="Быстрые ноги">
+            <canvas width="36" height="38" aria-hidden="true"></canvas>
+          </button>
+          <button type="button" role="radio" data-hero="rhythm" aria-checked="false" aria-label="Чувство ритма" tabindex="-1">
+            <canvas width="36" height="38" aria-hidden="true"></canvas>
+          </button>
+          <button type="button" role="radio" data-hero="reach" aria-checked="false" aria-label="Длинная бита" tabindex="-1">
+            <canvas width="36" height="38" aria-hidden="true"></canvas>
+          </button>
+        </div>
+        <p id="perk" aria-live="polite">Быстрые ноги</p>
+        <button type="button" id="play" class="btn primary" disabled>ГРУЗИМ ПЕСНЮ 0 %</button>
+        <p id="keys">← → бежать · пробел прыжок<br>X дробовик · C бита</p>
+        <p id="best" hidden></p>
+      </div>
+      <footer>
+        <a id="artist" target="_blank" rel="noopener"></a>
+        <div class="options">
+          <button type="button" class="btn icon" id="sound" aria-label="Звук" title="Звук" aria-pressed="true">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M1 5h3V4h1V3h1V2h2v12H6v-1H5v-1H4v-1H1z"/>
+              <path class="waves" d="M10 5h1v1h1v4h-1v1h-1zM12 2h1v1h1v2h1v6h-1v2h-1v1h-1v-2h1v-2h1V6h-1V4h-1z"/>
+              <path class="cross" d="M10 5h2v2h2V5h2v2h-2v2h2v2h-2V9h-2v2h-2V9h2V7h-2z"/>
+            </svg>
+          </button>
+          <button type="button" class="btn icon" id="effects" aria-label="Меньше вспышек" title="Меньше вспышек" aria-pressed="false">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M7 1h6v2h-2v2H9v2h4v2h-2v2H9v2H7v2H4v-2h1v-2h1V9H3V7h1V5h1V3h2z"/>
+              <path class="rays" d="M1 2h2v2H1zM13 12h2v2h-2z"/>
+            </svg>
+          </button>
+        </div>
+      </footer>
+    </section>
+
+    <button type="button" id="pause" class="btn icon" aria-label="Пауза" hidden>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>
+    </button>
+    <div id="deck" role="group" aria-label="Управление" hidden>
+      <div class="movement">
+        <button type="button" class="btn" data-action="left" aria-label="Влево">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1h2v14h-2v-1H9v-2H7v-1H5V9H3V7h2V5h2V4h2V2h2z"/></svg>
+        </button>
+        <button type="button" class="btn" data-action="right" aria-label="Вправо">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 1H3v14h2v-1h2v-2h2v-1h2V9h2V7h-2V5H9V4H7V2H5z"/></svg>
+        </button>
+      </div>
+      <button type="button" class="btn" id="super" data-action="super" aria-label="Фиолетовый луч" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 0h2v3h1v2h5v2h-2v2h-2v2h1v3h-2v-1H9v-1H7v1H6v1H4v-3h1V9H3V7H1V5h5V3h1z"/></svg>
+      </button>
+      <div class="weapons">
+        <button type="button" class="btn" data-action="bat" aria-label="Бита">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 1h3v1h1v3h-1v1h-1v1h-1v1h-2v1H8v1H7v1H6v1H5v1h1v2H4v-1H3v-1H2v-1H1v-2h2v1h1v-1h1V9h1V8h1V6h1V4h1V3h1V2h1z"/></svg>
+          <span>БИТА</span>
+        </button>
+        <button type="button" class="btn primary" data-action="fire" aria-label="Огонь">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M7 0h2v2h2v1h2v2h1v2h2v2h-2v2h-1v2h-2v1H9v2H7v-2H5v-1H3v-2H2V9H0V7h2V5h1V3h2V2h2zM6 4H5v1H4v6h1v1h6v-1h1V5h-1V4zM7 6h2v1h1v2H9v1H7V9H6V7h1z"/></svg>
+          <span>ОГОНЬ</span>
+        </button>
+        <button type="button" class="btn" data-action="jump" aria-label="Прыжок">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1h2v2h2v2h2v2h2v2h-4V7H9v5H7V7H5v2H1V7h2V5h2V3h2zM5 14h6v2H5z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <section id="paused" class="overlay" aria-label="Пауза" hidden>
+      <div id="pause-menu" class="panel">
+        <h2>ПАУЗА</h2>
+        <div class="actions">
+          <button type="button" id="resume" class="btn primary">ПРОДОЛЖИТЬ</button>
+          <button type="button" id="pause-restart" class="btn">СНАЧАЛА</button>
+          <button type="button" id="pause-menu-exit" class="btn">В МЕНЮ</button>
+        </div>
+      </div>
+      <p id="count" role="status" hidden></p>
+    </section>
+
+    <section id="result" class="overlay" aria-labelledby="outcome" hidden>
+      <div class="panel results">
+        <div class="summary">
+          <h2 id="outcome"></h2>
+          <p id="subtitle"></p>
+          <p id="record" hidden>НОВЫЙ РЕКОРД</p>
+          <p id="score"></p>
+          <div class="stats">
+            <p>Сбито <span id="kills"></span></p>
+            <p>Отбито лучей <span id="reflected"></span></p>
+            <p>В бит <span id="accuracy"></span></p>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn primary" id="repeat">ПОВТОРИТЬ</button>
+            <button type="button" class="btn" id="restart" hidden>СНАЧАЛА</button>
+            <button type="button" class="btn" id="checkpoint" hidden>С ЭТОГО МЕСТА</button>
+            <button type="button" class="btn" id="share">ПОДЕЛИТЬСЯ</button>
+          </div>
+          <button type="button" class="link" id="change">Сменить героя</button>
+        </div>
+        <div class="track">
+          <div class="release">
+            <img src="./assets/cover.jpg" alt="Обложка песни «Фиолетовый луч»" width="640" height="640">
+            <div>
+              <p id="track-title"></p>
+              <p id="track-artist"></p>
+            </div>
+          </div>
+          <h3>Слушать песню целиком</h3>
+          <div id="platforms"></div>
+        </div>
+      </div>
+    </section>
+    <div id="toast" role="status" hidden></div>
+    <noscript>Чтобы играть, включи JavaScript.</noscript>
+  </main>
+</body>
+</html>
