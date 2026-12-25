@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
 const prefix = 'luch:' + scope + ':';
-const version = prefix + 'v4';
+const version = prefix + 'v5';
 const files = [
   'index.html', 'css/style.css', 'manifest.webmanifest',
   'js/main.js', 'js/ui.js', 'js/input.js', 'js/share.js', 'js/song.js', 'js/audio.js',
