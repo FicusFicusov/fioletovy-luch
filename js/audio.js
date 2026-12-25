@@ -466,17 +466,17 @@ function sfx(name, opts = {}) {
   switch (name) {
     case 'shot': {
       const len = opts.shells ? 0.24 : 0.16;
-      burst(4700, 260, len, 0.36, { hold: 0.16 });
-      tone('square', A2, len, 0.15, { to: A1, hold: 0.42 });
+      burst(4700, 260, len, 0.27, { hold: 0.16 });
+      tone('square', A2, len, 0.112, { to: A1, hold: 0.42 });
       if (opts.onBeat) {
-        tone('pulse', E5, 0.038, 0.12, { hold: 0.7 });
-        tone('pulse', A5, 0.075, 0.11, { delay: 0.035 });
+        tone('pulse', E5, 0.038, 0.09, { hold: 0.7 });
+        tone('pulse', A5, 0.075, 0.082, { delay: 0.035 });
       }
       break;
     }
     case 'pump':
-      burst(2700, 900, 0.032, 0.19);
-      burst(4200, 1350, 0.045, 0.17, { delay: 0.06 });
+      burst(2700, 900, 0.032, 0.152);
+      burst(4200, 1350, 0.045, 0.136, { delay: 0.06 });
       break;
     case 'bat':
       burst(520, 4400, 0.18, 0.24, { attack: 0.053, hold: 0.45 });
