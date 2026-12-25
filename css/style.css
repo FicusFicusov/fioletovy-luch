@@ -539,10 +539,15 @@ footer {
   .results {
     width: min(100%, 980px);
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: clamp(18px, 4vw, 54px);
+    /* Подпись автора стоит под левой колонкой, вместе они по центру напротив альбома. */
+    grid-template-rows: 1fr auto auto 1fr;
+    gap: 0 clamp(18px, 4vw, 54px);
     align-items: center;
     padding: clamp(18px, 3vw, 36px);
   }
+  .summary { grid-row: 2; }
+  .results .author { grid-area: 3 / 1; margin-top: 12px; }
+  .track { grid-area: 1 / 2 / -1; }
   .release { flex-direction: column; gap: 18px; text-align: center; }
   .release img { width: 200px; height: 200px; }
   #track-artist { white-space: normal; }
