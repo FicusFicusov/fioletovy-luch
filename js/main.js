@@ -1,6 +1,6 @@
 import { BAR, BEAT, BARS, DURATION, sectionAt } from './song.js';
 import { audio } from './audio.js';
-import { createSim } from './sim.js';
+import { createSim, WARN_BEATS } from './sim.js';
 import { createGfx } from './gfx.js';
 import { createView } from './view.js';
 import { buildArt } from './art.js';
@@ -129,6 +129,7 @@ function show(next) {
   const previous = state;
   state = next;
   input.clear();
+  canvas.classList.remove('aiming');
   if (pulseUntil) {
     ui.firePulse(false);
     pulseUntil = 0;
@@ -302,7 +303,10 @@ function automate(t) {
   let danger = false;
   for (const b of sim.bolts) if (!b.own && Math.hypot(b.x - h.x, b.y - h.y + 10) < 34) danger = true;
   for (const e of sim.enemies) if (Math.hypot(e.x - h.x, e.y - h.y + 10) < 34) danger = true;
-  for (const b of sim.beams) if (Math.abs(b.x - h.x) < 13 && (b.state === 'live' || b.k > .85)) danger = true;
+  for (const b of sim.beams) {
+    const soon = b.state === 'warn' && (1 - b.k) * WARN_BEATS < .3;
+    if (Math.abs(b.x - h.x) < 13 && (b.state === 'live' || soon)) danger = true;
+  }
   bot.bat = danger && !bot.bat;
   bot.super = sim.super.ready;
   return bot;
@@ -329,6 +333,7 @@ function tick(now) {
       frame.songT = Math.max(sim.t, songT);
       if (god) sim.hero.inv = Infinity;
       sim.advanceTo(frame.songT, auto ? automate(frame.songT) : controls);
+      canvas.classList.toggle('aiming', !!sim.pointer);
       if (god) sim.hero.inv = 0;
       events();
       if (touch.matches) pulseFire(now);

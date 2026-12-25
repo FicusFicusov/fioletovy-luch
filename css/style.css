@@ -125,6 +125,7 @@ button:focus-visible, a:focus-visible {
 #arena, #deck, #deck button, #heroes, #heroes button { touch-action: none; }
 #game, #heroes canvas { display: block; image-rendering: pixelated; }
 #game { width: 100%; height: 100%; }
+#game.aiming { cursor: none; }
 #title, .overlay {
   overflow: auto;
   overscroll-behavior: contain;

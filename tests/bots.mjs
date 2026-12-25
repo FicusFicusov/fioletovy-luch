@@ -1,16 +1,48 @@
 // node tests/bots.mjs — управление только через те же кнопки, что и у игрока.
 import { performance } from 'node:perf_hooks';
-import { createSim } from '../js/sim.js';
+import { Worker, parentPort, workerData } from 'node:worker_threads';
+import { createSim, WARN_BEATS } from '../js/sim.js';
 import { BAR, BEAT, DURATION, SECTIONS } from '../js/song.js';
 
 const FPS = 60, BEAT_FRAMES = Math.round(BEAT * FPS), RUNS = 100;
 const sizes = [[195, 310], [225, 356], [480, 270], [633, 293]];
+const windows = [[6, 22], [30, 46], [56, 79]];
+const visible = (s, e) => e.hp > 0 && !e.leaving && e.x >= 0 && e.x <= s.W && e.y >= 0 && e.y <= s.H;
 // Задержка реакции, интервал наблюдений и погрешность ритма заданы в кадрах.
+const novice = { name: 'Новичок', delay: 21, think: 6, miss: .42, tap: .12, error: 8, item: .65, wander: .34 };
+const regular = { name: 'Обычный', delay: 9, think: 3, miss: .10, tap: .62, error: 5, item: .85, wander: .19 };
+const master = { name: 'Мастер', delay: 5, think: 2, miss: .01, tap: 1, error: 1, item: 1, wander: .03 };
 const profiles = [
-  { name: 'Новичок', delay: 21, think: 6, miss: .42, tap: .12, error: 8, item: .65, wander: .34 },
-  { name: 'Обычный', delay: 9, think: 3, miss: .10, tap: .62, error: 5, item: .85, wander: .19 },
-  { name: 'Мастер', delay: 5, think: 2, miss: .01, tap: 1, error: 1, item: 1, wander: .03 },
+  { ...novice, name: 'Без биты', noBat: true },
+  novice, regular, master,
+  { ...regular, name: 'Мышь', mouse: true },
 ];
+
+function mouse(seed) {
+  // Ошибка руки не меняет случайные решения обычного игрока.
+  const history = Array.from({ length: 13 }, () => ({}));
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  return (s, frame) => {
+    const point = history[frame % history.length];
+    let nearest = Infinity, target;
+    for (const e of s.enemies) {
+      if (!visible(s, e)) continue;
+      const d = (e.x - s.hero.x) ** 2 + (e.y - s.hero.y + 12) ** 2;
+      if (d < nearest) {
+        nearest = d;
+        target = e;
+      }
+    }
+    const a = random() * 2 * Math.PI, r = 14 * Math.sqrt(random());
+    point.x = target ? target.x + r * Math.cos(a) : s.W / 2;
+    point.y = target ? target.y + r * Math.sin(a) : 0;
+    // Курсор отстаёт на 12 кадров, независимо от задержки кнопок.
+    return history[(frame + 1) % history.length];
+  };
+}
 
 function controller(p, seed) {
   // Отдельный поток ошибок игрока. Видимость опасности определяем при первой встрече.
@@ -32,6 +64,7 @@ function controller(p, seed) {
   let tap = false, offset = 0;
   const delay = p.delay / FPS;
   const queue = Array.from({ length: p.delay + 1 }, () => ({}));
+  const pointer = p.mouse && mouse(seed);
   return function read(s, frame) {
     const input = queue[frame % queue.length];
     const h = s.hero, ground = s.GROUND;
@@ -40,7 +73,9 @@ function controller(p, seed) {
       tap = random() < p.tap;
       offset = Math.round((random() * 2 - 1) * p.error);
     }
-    input.fire = !tap || (frame + p.delay + BEAT_FRAMES - offset) % BEAT_FRAMES === 0;
+    // Все отпускают огонь на пустом поле с той же задержкой реакции.
+    input.fire = s.enemies.some(e => visible(s, e)) &&
+      (!tap || (frame + p.delay + BEAT_FRAMES - offset) % BEAT_FRAMES === 0);
     if (frame % p.think === 0) {
       if (frame % BEAT_FRAMES === 0) {
         distracted = random() < p.wander;
@@ -58,7 +93,7 @@ function controller(p, seed) {
       let bat = false, hop = false, danger = false;
       for (const b of s.beams) {
         if (b.state === 'reflected') continue;
-        const dx = b.x - h.x, eta = b.state === 'warn' ? (1 - b.k) * 2 * BEAT : 0;
+        const dx = b.x - h.x, eta = b.state === 'warn' ? (1 - b.k) * WARN_BEATS * BEAT : 0;
         if (Math.abs(dx) > 32 || !notice(b, 1 - p.miss)) continue;
         if (b.state === 'warn' && Math.abs(dx) < 18) {
           target = b.x;
@@ -98,74 +133,142 @@ function controller(p, seed) {
       if (s.super.ready && frame - power > FPS && !distracted &&
           (s.boss || danger || s.enemies.length > 6)) power = frame;
     }
-    input.bat = frame === swing;
+    input.bat = !p.noBat && frame === swing;
     input.jump = frame - jump < .38 * FPS;
-    input.super = frame === power;
+    input.super = !p.noBat && frame === power;
     input.move = move;
     // Нажатия после наблюдения действительно задержаны, у новичка на 21/60 с.
-    return queue[(frame + 1) % queue.length];
+    const delayed = queue[(frame + 1) % queue.length];
+    if (pointer) {
+      const point = pointer(s, frame);
+      delayed.aim = frame < 12 ? { x: s.W / 2, y: 0 } : point;
+    }
+    return delayed;
   };
 }
 
 function run(profile, W, H, seed) {
   const sim = createSim({ W, H, seed });
   const read = controller(profile, seed);
+  const sky = windows.map(() => ({ frames: 0, empty: 0 })), fights = {};
+  let part = 0, bossStart;
   for (let frame = 0; frame <= DURATION * FPS && sim.status === 'play'; frame++) {
     sim.advanceTo(frame / FPS, read(sim, frame));
-    sim.drainEvents();
+    if (part < windows.length && sim.bar >= windows[part][1]) part++;
+    if (part < windows.length && sim.bar >= windows[part][0] && sim.status === 'play') {
+      sky[part].frames++;
+      if (!sim.enemies.some(e => visible(sim, e))) sky[part].empty++;
+    }
+    for (const e of sim.drainEvents()) {
+      if (e.type === 'bossIn') bossStart = sim.t;
+      if (e.type === 'bossKill' || e.type === 'bossEscaped') fights[e.id] = sim.t - bossStart;
+    }
   }
   const kills = sim.stats.bossesKilled;
-  return { t: sim.t, score: sim.score, win: sim.status === 'won', section: sim.section,
+  return { t: sim.t, score: sim.score, win: sim.status === 'won', section: sim.section.id, sky, fights,
+    shots: sim.stats.shots, hits: sim.stats.hits, damageTaken: sim.stats.damageTaken,
     cup: kills.includes('cup'), pot: kills.includes('pot') };
 }
 
-const started = performance.now(), table = [], details = [], failures = [];
-for (const profile of profiles) {
-  const results = [];
-  for (const [W, H] of sizes) {
-    const runs = Array.from({ length: RUNS }, (_, i) => run(profile, W, H, i + 1));
-    const sum = key => runs.reduce((n, r) => n + Number(r[key]), 0);
-    const deaths = [];
-    for (const [i, section] of SECTIONS.entries()) {
-      const count = runs.filter(r => !r.win && r.section === section).length;
-      if (!count) continue;
-      const end = SECTIONS[i + 1]?.bar * BAR || DURATION;
-      deaths.push(`${Math.round(section.bar * BAR)}–${Math.round(end)} ×${count}`);
-    }
-    const mean = sum('t') / runs.length, wins = sum('win') * 100 / runs.length;
-    const first = Math.min(...runs.map(r => r.t));
-    const both = runs.filter(r => r.win && r.cup && r.pot).length;
-    results.push(profile === profiles[0] ? mean : wins);
-    table.push({
-      Игрок: profile.name, W, H, 'Мин, с': first.toFixed(2), 'Ср. время, с': mean.toFixed(1),
-      'Ср. счёт': Math.round(sum('score') / runs.length), Победы: wins + '%',
-      Чашка: sum('cup'), Чайник: sum('pot'), Оба: both,
-      'Где погибли, с': deaths.join(', ') || '—',
-    });
-    if (process.argv.includes('--details')) {
-      for (const [i, r] of runs.entries()) details.push({
-        Игрок: profile.name, W, H, Сид: i + 1, 'Смерть, с': r.win ? 'Победа' : r.t.toFixed(2),
-        Счёт: r.score, Чашка: r.cup ? 'да' : 'нет', Чайник: r.pot ? 'да' : 'нет',
+function play(profile) {
+  return sizes.map(([W, H]) => Array.from({ length: RUNS }, (_, i) => run(profile, W, H, i + 1)));
+}
+
+// Партии независимы. Каждый игрок проходит все четыре размера в своём потоке.
+function simulate(profile) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: profile });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+  });
+}
+
+if (parentPort) parentPort.postMessage(play(workerData));
+else await report();
+
+function measures(empty, cup, pot) {
+  const format = (values, digits) => values.map(n => Number.isFinite(n) ? n.toFixed(digits) : '—').join(' / ');
+  return { 'Пусто, %': format(empty, 1), 'Боссы, с': format([cup, pot], 2) };
+}
+
+async function report() {
+  const started = performance.now(), table = [], details = [], failures = [];
+  const all = await Promise.all(profiles.map(simulate));
+  for (const [index, profile] of profiles.entries()) {
+    for (const [size, [W, H]] of sizes.entries()) {
+      const runs = all[index][size];
+      const sum = key => runs.reduce((n, r) => n + Number(r[key]), 0);
+      const deaths = [];
+      for (const [i, section] of SECTIONS.entries()) {
+        const count = runs.filter(r => !r.win && r.section === section.id).length;
+        if (!count) continue;
+        const end = SECTIONS[i + 1]?.bar * BAR || DURATION;
+        deaths.push(`${Math.round(section.bar * BAR)}–${Math.round(end)} ×${count}`);
+      }
+      const mean = sum('t') / runs.length, wins = sum('win') * 100 / runs.length;
+      const first = Math.min(...runs.map(r => r.t));
+      const both = runs.filter(r => r.win && r.cup && r.pot).length * 100 / runs.length;
+      const accuracy = 100 * sum('hits') / Math.max(1, sum('shots'));
+      // Учитываем только сыгранное время и бои до гибели или ухода босса.
+      const empty = windows.map((_, i) => {
+        const frames = runs.reduce((n, r) => n + r.sky[i].frames, 0);
+        return 100 * runs.reduce((n, r) => n + r.sky[i].empty, 0) / frames;
       });
-    }
-    if ((profile === profiles[0] && (mean < 60 || mean > 85 || first < 20)) ||
-        (profile === profiles[1] && (wins < 45 || wins > 60)) ||
-        (profile === profiles[2] && (both <= .9 * runs.length || both !== sum('win')))) {
-      failures.push(profile.name + ' ' + W + '×' + H);
+      const fight = id => {
+        const times = runs.map(r => r.fights[id]).filter(Number.isFinite);
+        return times.reduce((a, b) => a + b, 0) / times.length;
+      };
+      const cup = fight('cup'), pot = fight('pot');
+      table.push({
+        Игрок: profile.name, W, H, 'Мин, с': first.toFixed(2), 'Ср. время, с': mean.toFixed(1),
+        'Ср. счёт': Math.round(sum('score') / runs.length), Победы: wins + '%',
+        Ударов: (sum('damageTaken') / runs.length).toFixed(2), Меткость: accuracy.toFixed(1) + '%',
+        Чашка: sum('cup'), Чайник: sum('pot'), Оба: both,
+        ...measures(empty, cup, pot),
+        'Где погибли, с': deaths.join(', ') || '—',
+      });
+      if (process.argv.includes('--details')) {
+        for (const [i, r] of runs.entries()) details.push({
+          Игрок: profile.name, W, H, Сид: i + 1, 'Смерть, с': r.win ? 'Победа' : r.t.toFixed(2),
+          Счёт: r.score, Ударов: r.damageTaken, Чашка: r.cup ? 'да' : 'нет', Чайник: r.pot ? 'да' : 'нет',
+          ...measures(r.sky.map(p => 100 * p.empty / p.frames), r.fights.cup, r.fights.pot),
+        });
+      }
+      function check(ok, criterion) {
+        if (!ok) failures.push(`${profile.name} ${W}×${H} (${criterion})`);
+      }
+      if (profile.noBat) {
+        check(wins >= 30 && wins <= 60, 'победы 30–60 %');
+        check(mean >= 95, 'средняя партия ≥ 95 с');
+      } else if (profile === novice) {
+        check(wins >= 60 && wins <= 85, 'победы 60–85 %');
+        check(first >= 35, 'кратчайшая партия ≥ 35 с');
+      } else if (profile === master) {
+        check(wins >= 99, 'победы ≥ 99 %');
+        check(both >= 90, 'оба босса ≥ 90 %');
+      } else {
+        check(wins >= 92, 'победы ≥ 92 %');
+        if (profile.mouse) check(accuracy >= 60, 'меткость ≥ 60 %');
+        if (profile === regular) {
+          check(cup >= 8 && cup <= 11, 'чашка 8–11 с');
+          check(pot >= 14 && pot <= 19, 'чайник 14–19 с');
+        }
+      }
+      if (!profile.noBat) {
+        const limit = profile === novice ? 20 : profile === master ? 30 : 25;
+        empty.forEach((n, i) => check(n <= limit, `пустое небо на тактах ${windows[i].join('–')} ≤ ${limit} %`));
+      }
     }
   }
-  const spread = Math.max(...results) - Math.min(...results);
-  const unit = profile === profiles[0] ? 'с' : 'п. п.';
-  console.log(`${profile.name} — разброс между размерами ${spread.toFixed(1)} ${unit}`);
-  if (spread > 10) failures.push(profile.name + ' — разброс больше 10 ' + unit);
-}
-if (details.length) console.table(details);
-console.table(table);
-const seconds = (performance.now() - started) / 1000;
-console.log(`Сиды 1–${RUNS}. Боссы — число побед над ними. Весь прогон за ${seconds.toFixed(2)} с.`);
-console.log('Для отчёта по каждому сиду запустите node tests/bots.mjs --details');
-if (seconds >= 40) failures.push('прогон дольше 40 с');
-if (failures.length) {
-  console.error('За пределами заданных значений — ' + failures.join(', '));
-  process.exitCode = 1;
+  if (details.length) console.table(details);
+  console.table(table);
+  const seconds = (performance.now() - started) / 1000;
+  console.log(`Пустое небо по тактам ${windows.map(w => w.join('–')).join(' / ')}. Боссы, с — чашка / чайник.`);
+  console.log(`Сиды 1–${RUNS}. Боссы — число побед над ними. Весь прогон за ${seconds.toFixed(2)} с.`);
+  console.log('Для отчёта по каждому сиду запустите node tests/bots.mjs --details');
+  if (seconds > 40) failures.push('прогон дольше 40 с');
+  if (failures.length) {
+    console.error('За пределами заданных значений — ' + failures.join(', '));
+    process.exitCode = 1;
+  }
 }

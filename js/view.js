@@ -1,4 +1,5 @@
-import { PAL, buildArt } from './art.js';
+import { PAL, buildArt, gunOffset, heroBob } from './art.js';
+import { PELLET_SPEED, WARN_BEATS } from './sim.js';
 import { buildScene } from './scenes.js';
 import { drawText, textWidth, wrapText } from './font.js';
 import { BEAT, BAR, BARS, SECTIONS, sectionAt } from './song.js';
@@ -137,11 +138,11 @@ function bolt(ctx, glow, b) {
 
 function beam(ctx, glow, b, frame) {
   const x = round(b.x), top = round(b.y0), end = round(b.y1), h = end - top;
-  const { t, beat } = frame;
+  const { t } = frame;
   if (b.state === 'warn') {
     ctx.fillStyle = PAL.pinkD;
     glow.fillStyle = PAL.pink;
-    ctx.globalAlpha = frac(beat) < .5 ? 1 : .55;
+    ctx.globalAlpha = frac(b.k * WARN_BEATS) < .5 ? 1 : .55;
     glow.globalAlpha = ctx.globalAlpha * .55;
     for (let y = top; y < end; y += 6) {
       ctx.fillRect(x, y, 1, Math.min(3, end - y));
@@ -187,7 +188,7 @@ function groundEffects(ctx, glow, sim, frame) {
   const y = sim.GROUND;
   for (const b of sim.beams) {
     if (b.state !== 'warn') continue;
-    const r = 6 + (1 - frac(frame.beat)) * 7;
+    const r = 6 + (1 - frac(b.k * WARN_BEATS)) * 7;
     pixelEllipse(ctx, b.x, y, r, r * .34, PAL.pinkD);
     pixelEllipse(glow, b.x, y, r, r * .34, PAL.pink);
   }
@@ -304,8 +305,34 @@ function bar(ctx, x, y, w, h, k, color, back) {
   ctx.fillRect(x, y, round(w * unit(k)), h);
 }
 
+function crosshair(ctx, x, y, locked, recoil) {
+  const d = (locked ? 3 : 4) + recoil;
+  // Сначала общая обводка, затем чёрточки и белая точка.
+  for (let i = 1; i >= 0; i--) {
+    const w = 1 + 2 * i, len = 4 + 2 * i;
+    ctx.fillStyle = i ? PAL.ink : locked ? PAL.goldL : PAL.paper;
+    ctx.fillRect(x - d - 3 - i, y - i, len, w);
+    ctx.fillRect(x + d - i, y - i, len, w);
+    ctx.fillRect(x - i, y - d - 3 - i, w, len);
+    ctx.fillRect(x - i, y + d - i, w, len);
+    if (!i) ctx.fillStyle = PAL.paper;
+    ctx.fillRect(x - i, y - i, w, w);
+  }
+}
+
+function corners(ctx, mark) {
+  ctx.fillStyle = PAL.goldL;
+  const dx = Math.floor(mark.w / 2) + 3, dy = Math.floor(mark.h / 2) + 3;
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    const x = round(mark.x) + sx * dx, y = round(mark.y) + sy * dy;
+    ctx.fillRect(sx < 0 ? x : x - 3, y, 4, 1);
+    ctx.fillRect(x, sy < 0 ? y : y - 3, 1, 4);
+  }
+}
+
 function createHud(ctx, glow, art) {
   let lastScore = -1, score = '', oldText = '', oldWidth = 0, lines, hintWidth;
+  const sixDigits = textWidth('999\u2009999');
   const shadow = { color: PAL.ink, align: 'center', scale: 2 };
   const number = { color: PAL.paper, align: 'center', scale: 2 };
   const mult = { color: PAL.gold, align: 'right', scale: 2, shadow: PAL.ink };
@@ -384,6 +411,8 @@ function createHud(ctx, glow, art) {
     const { W, beat } = frame, narrow = W < 240;
     const top = round(insets.t || 0), left = 6 + round(insets.l || 0);
     const right = W - 6 - round(insets.r || 0);
+    // Если рядом со счётом тесно, помещаем множитель над ним.
+    const compact = narrow && right - left < 56 + sixDigits + 25;
     const { hero, boss, super: star } = sim;
     // Свет от пролетающих сзади лучей не должен закрашивать интерфейс.
     glow.fillStyle = '#000';
@@ -402,16 +431,18 @@ function createHud(ctx, glow, art) {
     const fill = star.ready ? (frac(beat) < .5 ? PAL.gold : PAL.paper) : PAL.uv;
     bar(ctx, left + 11, top + 20, 44, 4, star.meter / 100, fill, PAL.indigo);
     if (sim.mult >= 2) {
+      mult.scale = compact ? 1 : 2;
       glow.fillRect(right - 25, top + 5, 27, 20);
       drawText(ctx, '×' + sim.mult, right, top + 6, mult);
-      bar(ctx, right - 24, top + 22, 24, 2, 1 - (beat - comboBeat) / 6, PAL.gold, PAL.indigo);
+      bar(ctx, right - 24, top + (compact ? 14 : 22), 24, mult.scale,
+        1 - (beat - comboBeat) / 6, PAL.gold, PAL.indigo);
     }
 
     if (lastScore !== sim.score) {
       lastScore = sim.score;
       score = String(lastScore).replace(/\B(?=(\d{3})+(?!\d))/g, '\u2009');
     }
-    const lo = left + (narrow ? 56 : 11 * hero.maxLives + 2), hi = right - 25;
+    const lo = left + (narrow ? 56 : 11 * hero.maxLives + 2), hi = compact ? right : right - 25;
     const w = textWidth(score, 2);
     number.scale = shadow.scale = w <= hi - lo ? 2 : 1;
     const half = w * number.scale / 4;
@@ -457,6 +488,7 @@ export function createView(gfx) {
   let kind = 'speed', session, strip, layers, current, previous, changeBeat;
   let title, titleBeat, combo, comboBeat, goldFrames, lastFire, lastTick, finishTime;
   let kickAt, force, splitAt, flashAt, light, waveAt, superBeat, superFrame;
+  let mark, shotAt;
 
   function setHero(value) {
     kind = value;
@@ -473,6 +505,7 @@ export function createView(gfx) {
     }
     frame.W = gfx.W;
     frame.H = gfx.H;
+    mark = null;
     scenes.clear();
     strip = buffer(gfx.W, 30);
     layers = null;
@@ -489,7 +522,8 @@ export function createView(gfx) {
     titleBeat = comboBeat = sim?.beat || 0;
     lastTick = sim?.t || 0;
     combo = goldFrames = force = light = superFrame = 0;
-    kickAt = splitAt = flashAt = waveAt = superBeat = -Infinity;
+    kickAt = splitAt = flashAt = waveAt = superBeat = shotAt = -Infinity;
+    mark = null;
     finishTime = null;
     lastFire = -1;
     particles.reset();
@@ -520,6 +554,7 @@ export function createView(gfx) {
       particles.event(e, sim);
       switch (e.type) {
         case 'shot':
+          shotAt = now;
           kick(now, 1);
           if (e.onBeat) goldFrames = 3;
           break;
@@ -631,12 +666,15 @@ export function createView(gfx) {
       beat, blink: !reduced && h.inv > 0 && Math.floor(h.inv * 12) % 2 === 1,
       shield: h.shield, t
     });
+    const bob = heroBob(h.state, h.runPhase, beat);
     for (const p of sim.pellets) {
-      // В симуляции дробь стартует у груди. Показываем её с конца ствола.
-      const dx = p.x - h.x, dy = p.y - (h.y - 13);
-      if (dx * dx + dy * dy < 16 * 16) continue;
+      // За первые 60 пикселей сводим ствол и траекторию. Угол берём на момент выстрела.
+      const d = p.shot.range - p.life * PELLET_SPEED;
+      const k = unit(1 - d / 60), a = p.shot.aim;
+      const dx = k * (gunOffset(a) + 9 * Math.sin(a));
+      const dy = k * (1 + bob - 9 * Math.cos(a));
       const size = p.hot ? 3 : 2;
-      const px = round(p.x) - 1, py = round(p.y) - size;
+      const px = round(p.x + dx) - 1, py = round(p.y + dy) - size;
       ctx.fillStyle = PAL.paper;
       ctx.fillRect(px, py, size, 1);
       ctx.fillStyle = p.hot ? PAL.lilac : PAL.goldL;
@@ -648,6 +686,31 @@ export function createView(gfx) {
         glow.fillRect(px, py, 3, 7);
       }
     }
+  }
+
+  function sight(sim, reduced) {
+    const { pointer, target, t } = sim;
+    if (pointer) {
+      const kick = reduced ? 0 : Math.ceil(2 * unit(1 - (t - shotAt) / .12));
+      crosshair(ctx, round(pointer.x) - fx.shake.x, round(pointer.y) - fx.shake.y, target, kick);
+    }
+    // У верхнего края рамка легла бы на счёт.
+    if (!target || target.y < 24 || target.type === 'cup' || target.type === 'pot') {
+      mark = null;
+      return;
+    }
+    // Сглаживаем только смену цели, чтобы не отставать от пикирующей чайки.
+    if (!mark) mark = { ...target, since: -Infinity };
+    if (mark.id !== target.id) {
+      mark.from = { x: mark.x, y: mark.y, w: mark.w, h: mark.h };
+      mark.since = t;
+      mark.id = target.id;
+    }
+    const k = unit((t - mark.since) / .07);
+    for (const key of ['x', 'y', 'w', 'h']) {
+      mark[key] = k === 1 ? target[key] : mark.from[key] + (target[key] - mark.from[key]) * k;
+    }
+    corners(ctx, mark);
   }
 
   function draw(sim, {
@@ -698,6 +761,8 @@ export function createView(gfx) {
     }
     particles.draw(ctx, glow, reducedFx, showHud);
     if (wet) rain(ctx, frame, true);
+    camera(now, reducedFx, sim?.super.active, dead ? unit(tail / .8) : 0);
+    if (!paused && sim?.status === 'play') sight(sim, reducedFx);
     if (sim && showHud) {
       if (combo !== sim.combo) {
         comboBeat = sim.beat;
@@ -718,7 +783,6 @@ export function createView(gfx) {
       }
       hud.draw(sim, frame, view.insets, comboBeat);
     }
-    camera(now, reducedFx, sim?.super.active, dead ? unit(tail / .8) : 0);
     return fx;
   }
 

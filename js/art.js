@@ -11,6 +11,13 @@ export const PAL = {
   denim: '#5578EE', denimD: '#3448A8', wood: '#B4623A', woodD: '#74362E', steel: '#B9B4DC', green: '#4FB477',
 };
 
+export const gunOffset = a => 5 * Math.max(-1, Math.min(1, a / .25));
+
+export function heroBob(state, runPhase, beat) {
+  if (state === 'run') return Math.floor(runPhase || 0) & 1;
+  return beat - Math.floor(beat) < .3 ? 1 : 0;
+}
+
 // Буква в рисунке → цвет палитры
 const KEY = {
   K: 'ink', k: 'tee', j: 'teeD', g: 'grey', G: 'greyD', s: 'skin', S: 'skinD', p: 'lips',
@@ -557,9 +564,9 @@ export function buildArt() {
 
     hero(ctx, glow, kind, o) {
       const set = H[kind] || H.speed, x = Math.round(o.x), y = Math.round(o.y), face = o.face < 0 ? -1 : 1;
-      const beatK = o.beat === undefined ? 0 : o.beat - Math.floor(o.beat), bob = o.state === 'run' ? 0 : beatK < .3 ? 1 : 0;
+      const beatK = o.beat === undefined ? 0 : o.beat - Math.floor(o.beat);
       const fr = o.state === 'run' ? 'run' + (Math.floor(o.runPhase || 0) & 3) : o.state === 'jump' ? 'jump' : 'idle';
-      const runBob = o.state === 'run' && (Math.floor(o.runPhase || 0) & 1) ? 1 : bob;
+      const runBob = heroBob(o.state, o.runPhase, beatK);
       const img = set[fr + runBob], blink = !!o.blink, cy = y - 13 + runBob;
       if (o.state === 'dead') { ctx.save(); ctx.translate(x, y - 7); ctx.rotate(-Math.PI / 2 * face); if (face < 0) ctx.scale(-1, 1); ctx.drawImage(set.idle0.c, -9, -14); ctx.restore(); return; }
       const swinging = o.batT >= 0 && o.batT <= 1 && o.batT !== undefined;
@@ -569,7 +576,7 @@ export function buildArt() {
       ctx.drawImage(blink ? img.w : img.c, -9, -29);
       ctx.restore();
       const a = o.state === 'win' ? .45 * face : (o.aim || 0);
-      if (!swinging) art.gun(ctx, x + 6 * (Math.abs(a) > .15 ? Math.sign(a) : face), cy + 2, a, o.recoil || 0, o.pump || 0);
+      if (!swinging) art.gun(ctx, x + gunOffset(a), cy + 2, a, o.recoil || 0, o.pump || 0);
       else {
         const k = 1 - Math.pow(1 - o.batT, 2), A = (-2.3 + k * 4.4) * face, r = o.reach || 22;
         for (let i = 14; i > 0; i--) { // след удара

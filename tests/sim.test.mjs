@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSim } from '../js/sim.js';
+import { createInput, hints } from '../js/input.js';
+import { textWidth, wrapText } from '../js/font.js';
+import { GLYPHS } from '../js/glyphs.js';
+import { PAL, gunOffset } from '../js/art.js';
+import { createView } from '../js/view.js';
 import { BAR, BEAT, DURATION, SECTIONS, sectionAt } from '../js/song.js';
 
 const DT = 1 / 120;
@@ -50,13 +55,89 @@ function give(s, kind) {
   s.advanceTo(s.t + DT);
 }
 
+test('Мышь включается кликом или длинным движением. Клавиши, пульт и геймпад возвращают авто', t => {
+  function surface() {
+    return { addEventListener(type, fn) { this[type] = fn; } };
+  }
+  const canvas = surface(), deck = surface(), buttons = [];
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  globalThis.window = surface();
+  Object.defineProperty(globalThis, 'navigator', { configurable: true,
+    value: { getGamepads: () => [{ connected: true, axes: [], buttons }] } });
+  t.after(() => {
+    delete globalThis.window;
+    if (nav) Object.defineProperty(globalThis, 'navigator', nav);
+    else delete globalThis.navigator;
+  });
+  let state = 'title';
+  const input = createInput(canvas, deck, { state: () => state });
+  input.resize({ left: 10, top: 12 }, .5);
+  const event = { target: canvas, clientX: 80, clientY: 52, buttons: 0, button: 0, preventDefault() {} };
+  const move = (x, t) => {
+    window.mousemove({ ...event, clientX: x, timeStamp: t });
+    return input.read().aim;
+  };
+  canvas.mousedown(event);
+  state = 'play';
+  assert.equal(input.read().aim, null);
+  assert.equal(move(80, 0), null);
+  assert.equal(move(82, 5), null);
+  assert.equal(move(110, 400), null);
+  assert.equal(move(134, 450), null);
+  assert.equal(move(110, 500), null);
+  assert.deepEqual(move(112, 550), { x: 51, y: 20 });
+  canvas.mouseleave();
+  assert.equal(input.read().aim, null);
+  canvas.mousedown(event);
+  canvas.mouseleave();
+  assert.deepEqual(input.read().aim, { x: 35, y: 20 });
+  window.mouseup({ target: deck, buttons: 0 });
+  assert.equal(input.read().aim, null);
+  for (const code of ['KeyX', 'KeyJ']) {
+    canvas.mousedown(event);
+    window.mouseup(event);
+    window.keydown({ ...event, code, timeStamp: 600 });
+    assert.equal(input.read().aim, null);
+    assert.ok(input.read().fire);
+    window.keyup({ code });
+    assert.equal(move(10, 2000), null);
+    assert.equal(move(90, 2100), null);
+    assert.deepEqual(move(92, 2101), { x: 41, y: 20 });
+  }
+  deck.pointerdown({ target: { closest: () => null }, pointerId: 1, preventDefault() {} });
+  assert.equal(input.read().aim, null);
+  for (const i of [2, 7]) {
+    canvas.mousedown({ ...event, button: 2 });
+    assert.ok(input.read().aim);
+    buttons[i] = { pressed: true };
+    assert.equal(input.read().aim, null);
+    assert.ok(input.read().fire);
+    buttons[i].pressed = false;
+    input.read();
+  }
+  canvas.mousedown(event);
+  input.clear();
+  assert.equal(input.read().aim, null);
+  assert.equal(input.read().fire, false);
+  assert.equal(move(120, 2200), null);
+});
+
+test('Подсказка об огне помещается на 1280×640, все буквы есть в шрифте', () => {
+  const text = hints.keyboard.fire.replace('или ', 'или\u00a0');
+  const W = 1280 / Math.floor(640 / 250);
+  const lines = wrapText(text, W - 34);
+  assert.equal(lines.length, 1);
+  assert.ok(textWidth(lines[0]) + 10 <= W - 24);
+  for (const ch of lines[0]) assert.ok(GLYPHS[ch], ch);
+});
+
 test('Удержание стреляет обычной дробью по долям, повторное нажатие ждёт перезарядки', () => {
   const s = make();
   const held = { fire: true };
   s.advanceTo(0, held);
   assert.equal(s.pellets.length, 7);
   near(Math.atan2(s.pellets[0].vx, -s.pellets[0].vy), -9 * Math.PI / 180);
-  assert.ok(s.pellets.every(p => Math.abs(Math.hypot(p.vx, p.vy) - 420) < 1e-6));
+  assert.ok(s.pellets.every(p => Math.abs(Math.hypot(p.vx, p.vy) - 640) < 1e-6));
   until(s, 3 * BEAT, held);
   const list = s.drainEvents();
   assert.deepEqual(list.filter(e => e.type === 'shot').map(e => e.onBeat), [true, false, false, false]);
@@ -86,8 +167,9 @@ test('Горячая дробь удваивает урон, бонус за п�
   const hot = shoot(0, 100, 40), cold = shoot(.2, 100, 40);
   near(hot.dmg, cold.dmg * 2);
   assert.equal(hot.s.combo, 1);
-  assert.equal(hot.s.super.meter, 2);
+  assert.equal(hot.s.super.meter, 1);
   assert.equal(cold.s.combo, 0);
+  assert.equal(cold.s.super.meter, 0);
   assert.ok(shoot(.2, 80, 2).dmg > shoot(.2, 220, 2).dmg);
   assert.equal(shoot(.2, 263, 2).dmg, 0);
 });
@@ -100,8 +182,8 @@ test('Прицел ограничен, автоприцел плавно вед�
   until(s, .5);
   near(s.hero.aim, Math.atan2(35, 88), .002);
   for (const sign of [-1, 1]) {
-    s.advanceTo(s.t + DT, { aim: { x: s.hero.x + sign, y: s.GROUND } });
-    near(s.hero.aim, sign * 70 * Math.PI / 180);
+    s.advanceTo(s.t + DT, { aim: { x: s.hero.x + 90 * sign, y: s.GROUND } });
+    near(s.hero.aim, sign * 78 * Math.PI / 180);
   }
   for (const hero of ['speed', 'reach']) {
     const runner = make({ hero });
@@ -112,6 +194,217 @@ test('Прицел ограничен, автоприцел плавно вед�
   }
 });
 
+test('Под героем угол и ствол проходят через центр без скачка', () => {
+  const s = make();
+  for (const y of [s.hero.y - 12, s.hero.y + 5]) {
+    for (const dx of [-1, -.01, 0, .01, 1]) {
+      const aim = { x: s.hero.x + dx, y };
+      s.advanceTo(s.t, { aim });
+      near(s.hero.aim, Math.atan2(dx, 10));
+      near(gunOffset(s.hero.aim), 20 * s.hero.aim);
+      assert.deepEqual(s.pointer, aim);
+      assert.equal(s.target, null);
+    }
+  }
+  s.advanceTo(DT);
+  assert.equal(s.pointer, null);
+});
+
+test('Авто держит цель до явного преимущества, ухода, гибели или выхода за 60 градусов', () => {
+  const s = make({ W: 480 });
+  const a = target(s, 30, 112), b = target(s, 40, 112);
+  s.advanceTo(DT);
+  assert.equal(s.target.id, a.id);
+  near(s.hero.aim, Math.atan2(30, 100) * 26 * DT);
+  b.x = s.hero.x + 13;
+  s.advanceTo(2 * DT);
+  assert.equal(s.target.id, a.id);
+  b.x -= 2;
+  s.advanceTo(3 * DT);
+  assert.equal(s.target.id, b.id);
+  b.leaving = true;
+  s.advanceTo(4 * DT);
+  assert.equal(s.target.id, a.id);
+  a.x = s.hero.x + 173;
+  s.advanceTo(5 * DT);
+  assert.equal(s.target.id, a.id);
+  a.x++;
+  s.advanceTo(6 * DT);
+  assert.equal(s.target, null);
+  a.x = s.hero.x;
+  s.advanceTo(7 * DT);
+  a.hp = 0;
+  s.advanceTo(8 * DT);
+  assert.equal(s.target, null);
+});
+
+test('Авто доворачивает дробовик к выстрелу даже при удержании. Рывок строя не сбивает прицел', () => {
+  for (const held of [false, true]) {
+    const s = make({ W: 480 });
+    if (held) {
+      s.advanceTo(0, { fire: true });
+      until(s, BEAT - DT, { fire: true });
+    }
+    const e = target(s, 125, 112, .5, 4);
+    e.vx = -200;
+    e.vy = 100;
+    s.advanceTo(held ? BEAT : 0, { fire: true });
+    near(s.hero.aim, Math.atan2(125, 100));
+    until(s, s.t + .3);
+    assert.equal(e.hp, 0);
+    assert.equal(s.stats.hits, 1);
+  }
+});
+
+test('Пикирующая чайка перебивает цель. Авто и мышь берут упреждение по обеим осям', () => {
+  for (const mouse of [false, true]) {
+    const s = make({ startBar: 26 });
+    const gull = s.enemies[0], other = target(s, 0, 180);
+    until(s, s.t + 2 * BEAT - DT);
+    assert.equal(s.target.id, other.id);
+    until(s, s.t + .2);
+    assert.ok(gull.diving && gull.vy > 0 && gull.vx);
+    const aim = mouse ? { x: gull.x + 6, y: gull.y } : null;
+    s.advanceTo(s.t, { fire: true, aim });
+    assert.equal(s.target.id, gull.id);
+    const p = s.pellets[3];
+    const t = (gull.y - p.y) / (p.vy - gull.vy);
+    assert.ok(t > 0);
+    near(p.x + t * p.vx, gull.x + t * gull.vx);
+    until(s, s.t + t + .05);
+    assert.ok(gull.hp < gull.maxHp);
+  }
+});
+
+test('Мышь подхватывает цель ближе 24, держит до 30 и отпускает в пустом месте', () => {
+  const s = make();
+  const a = target(s, 0, 112), b = target(s, 27, 112);
+  const point = dx => s.advanceTo(s.t, { aim: { x: a.x + dx, y: a.y } });
+  point(-24);
+  assert.equal(s.target, null);
+  near(s.hero.aim, Math.atan2(-24, 100));
+  point(-23);
+  near(s.hero.aim, 0);
+  assert.deepEqual(s.target, { id: a.id, x: a.x, y: a.y, w: a.w, h: a.h, type: a.type });
+  point(29);
+  assert.equal(s.target.id, a.id);
+  point(30);
+  assert.equal(s.target.id, b.id);
+  near(s.hero.aim, Math.atan2(27, 100));
+  point(60);
+  assert.equal(s.target, null);
+  near(s.hero.aim, Math.atan2(60, 100));
+  for (const startBar of [46, 82]) {
+    const t = make({ startBar }), boss = t.boss;
+    const aim = { x: boss.x + boss.w / 2 + 10, y: boss.y + boss.h / 2 + 10 };
+    t.advanceTo(t.t, { aim });
+    assert.equal(t.target.id, boss.id);
+    aim.x++;
+    t.advanceTo(t.t, { aim });
+    assert.equal(t.target, null);
+  }
+});
+
+test('При 640 пикселях в секунду дробь не пролетает сквозь цель между двумя шагами', () => {
+  const s = make();
+  s.advanceTo(0, { fire: true });
+  const thin = target(s, 0, 36, 1, 1);
+  thin.h = 1;
+  until(s, 4 * DT);
+  assert.equal(thin.hp, 1);
+  s.advanceTo(5 * DT);
+  assert.equal(thin.hp, 0);
+  assert.equal(s.stats.hits, 1);
+  const wide = target(s, 0, 100, 50, 80);
+  until(s, .2);
+  assert.ok(wide.hp < 45);
+  assert.equal(s.stats.hits, 1);
+});
+
+// Запоминаем прямоугольники игрового слоя. Для фона и спрайтов хватит пустого холста.
+function drawing(t, s) {
+  function canvas() {
+    const ctx = {
+      globalAlpha: 1, fillRect() {}, drawImage() {}, putImageData() {},
+      save() {}, restore() {}, translate() {}, scale() {}, rotate() {},
+      createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    };
+    ctx.canvas = { getContext: () => ctx };
+    return ctx.canvas;
+  }
+  globalThis.document = { createElement: canvas };
+  t.after(() => { delete globalThis.document; });
+  const rects = [], ctx = canvas().getContext();
+  ctx.fillRect = (x, y, w, h) => rects.push({ x, y, w, h, color: ctx.fillStyle, alpha: ctx.globalAlpha });
+  const view = createView({ W: s.W, H: s.H, ctx, glow: canvas().getContext() });
+  return (options = {}) => {
+    rects.length = 0;
+    view.onEvents(s.drainEvents(), s);
+    const { shake } = view.draw(s, options);
+    return rects.map(r => ({ ...r, x: r.x + shake.x, y: r.y + shake.y }));
+  };
+}
+
+test('Перекрестие сжимается на цели, раздвигается на выстреле и скрывается вне игры', t => {
+  const s = make(), draw = drawing(t, s);
+  const aim = { x: 90, y: 100 };
+  const arms = options => draw(options).filter(r => r.y === 100 && r.w === 4 && r.h === 1);
+  s.advanceTo(0, { aim });
+  assert.deepEqual(arms().map(r => [r.x, r.color]), [[83, PAL.paper], [94, PAL.paper]]);
+  target(s, 0, s.GROUND - 100);
+  s.advanceTo(0, { aim, fire: true });
+  assert.deepEqual(arms().map(r => [r.x, r.color]), [[82, PAL.goldL], [95, PAL.goldL]]);
+  assert.deepEqual(arms({ reducedFx: true }).map(r => r.x), [84, 93]);
+  until(s, .125, { aim });
+  assert.deepEqual(arms().map(r => r.x), [84, 93]);
+  assert.deepEqual(arms({ paused: true }), []);
+  assert.deepEqual(arms({ attract: true }), []);
+  s.status = 'won';
+  assert.deepEqual(arms(), []);
+});
+
+const isCorner = r => r.color === PAL.goldL && r.w * r.h === 4 && r.w !== r.h;
+
+test('Уголки переезжают к новой цели за 70 мс. У боссов их нет', t => {
+  const s = make(), draw = drawing(t, s);
+  const a = target(s, -20, 100);
+  target(s, 40, 100);
+  const corners = () => draw().filter(isCorner);
+  s.advanceTo(0);
+  assert.equal(corners().length, 8);
+  const left = () => Math.min(...corners().map(r => r.x));
+  const start = left();
+  assert.equal(start, Math.round(a.x) - a.w / 2 - 3);
+  a.hp = 0;
+  s.advanceTo(DT);
+  assert.equal(left(), start);
+  s.advanceTo(5 * DT);
+  assert.ok(left() > start && left() < start + 60);
+  s.advanceTo(10 * DT);
+  assert.equal(left(), start + 60);
+  const boss = make({ startBar: 82 });
+  boss.advanceTo(boss.t);
+  assert.equal(boss.target.id, boss.boss.id);
+  assert.ok(!drawing(t, boss)().some(isCorner));
+});
+
+test('Дробь видна на конце ствола, через 60 пикселей совпадает с траекторией', t => {
+  const s = make(), draw = drawing(t, s);
+  s.advanceTo(.2);
+  s.advanceTo(.2, { aim: { x: s.hero.x + 80, y: s.hero.y - 92 }, fire: true });
+  const p = s.pellets[3];
+  const center = () => draw({ reducedFx: true }).filter(r => r.color === PAL.goldL && r.w === 2 && r.h === 2)[3];
+  const first = center();
+  near(p.x, s.hero.x);
+  near(p.y, s.hero.y - 12);
+  assert.equal(first.x + 1, Math.round(p.x + 5 + 9 * Math.sin(s.hero.aim)));
+  assert.equal(first.y + 1, Math.round(p.y + 1 - 9 * Math.cos(s.hero.aim)));
+  until(s, .3, { move: -1 });
+  const last = center();
+  assert.equal(last.x + 1, Math.round(p.x));
+  assert.equal(last.y + 1, Math.round(p.y));
+});
+
 test('Бита отбивает все лучи в радиусе. Фиолетовый луч пробивает две цели по одному разу', () => {
   const s = make();
   const nearEnemy = target(s, 0, 72), farEnemy = target(s, 0, 140);
@@ -120,7 +413,7 @@ test('Бита отбивает все лучи в радиусе. Фиолет�
   assert.ok(first.own);
   near(first.vy, -340);
   near(first.vx, 0);
-  assert.equal(s.hero.lives, 3);
+  assert.equal(s.hero.lives, 5);
   assert.equal(s.stats.reflected, 1);
   assert.equal(s.score, 50);
   assert.equal(s.super.meter, 3);
@@ -146,17 +439,21 @@ test('Бита отбивает все лучи в радиусе. Фиолет�
 });
 
 test('Парирование работает до вспышки, точно в неё и в пределах 140 мс после', () => {
-  const start = 16 * BAR, live = start + 4 * BEAT;
+  const start = 16 * BAR, live = start + 5 * BEAT;
   for (const shift of [-.14, 0, .14]) {
     const s = make({ startBar: 16 });
-    until(s, live - 2 * BEAT);
+    until(s, live - 3 * BEAT);
     assert.equal(s.beams.length, 1);
     const beam = s.beams[0];
     assert.equal(beam.state, 'warn');
     assert.equal(beam.w, 13);
+    near(beam.k, 0);
+    until(s, live - BEAT);
+    near(beam.k, 2 / 3);
     const owner = s.enemies.find(e => e.id === beam.ownerId);
     owner.hp = owner.maxHp = 40;
     const extra = target(s, 0, 75);
+    target(s, 0, 45, 2); // Отражённая колонна гарантированно убьёт хотя бы одну тарелку.
     until(s, live + shift - DT);
     s.advanceTo(live + shift, { bat: true });
     until(s, Math.max(live, live + shift) + DT);
@@ -166,9 +463,9 @@ test('Парирование работает до вспышки, точно в
     assert.equal(s.waves.length, 0);
     assert.equal(owner.hp, 18);
     assert.equal(extra.hp, 38);
-    // На этой отметке часть строя тоже попадает под отражённую колонну.
+    assert.ok(s.stats.kills > 0);
     assert.equal(s.score, 500 + 100 * s.stats.kills);
-    assert.equal(s.super.meter, 20 + 4 * s.stats.kills);
+    assert.equal(s.super.meter, 20 + 2 * s.stats.kills);
     assert.equal(events(s, 'parry').length, 1);
     until(s, live + Math.max(shift, 0) + BEAT - .03);
     assert.ok(s.beams.includes(beam));
@@ -180,14 +477,14 @@ test('Парирование работает до вспышки, точно в
 test('Неотбитая колонна живёт 1,25 доли, наносит урон один раз. Зонт её блокирует', () => {
   for (const protectedHero of [false, true]) {
     const s = make({ startBar: 16 });
-    const live = s.t + 4 * BEAT;
+    const live = s.t + 5 * BEAT;
     if (protectedHero) give(s, 'umbrella');
     until(s, live);
     assert.equal(s.beams[0].state, 'live');
     assert.equal(s.waves.length, 2);
     until(s, live + 1.25 * BEAT);
     assert.equal(s.beams.length, 0);
-    assert.equal(s.hero.lives, protectedHero ? 3 : 2);
+    assert.equal(s.hero.lives, protectedHero ? 5 : 4);
     assert.equal(s.stats.damageTaken, protectedHero ? 0 : 1);
   }
 });
@@ -195,7 +492,7 @@ test('Неотбитая колонна живёт 1,25 доли, наносит
 test('Две встречные искры можно перепрыгнуть. Короткое нажатие даёт низкий прыжок', () => {
   for (const jump of [false, true]) {
     const s = make({ startBar: 22.5 });
-    const live = s.t + 4 * BEAT;
+    const live = s.t + 5 * BEAT;
     until(s, live);
     assert.equal(s.waves.length, 4);
     assert.ok(s.beams[1].x - s.beams[0].x - 13 >= 34);
@@ -204,7 +501,7 @@ test('Две встречные искры можно перепрыгнуть. 
     until(s, live + .56, { jump });
     near(s.GROUND - s.hero.y, jump ? 46 : 0, .05);
     until(s, live + 1.15, { jump });
-    assert.equal(s.hero.lives, jump ? 3 : 2);
+    assert.equal(s.hero.lives, jump ? 5 : 4);
     assert.equal(s.waves.length, 0);
     assert.equal(s.hero.y, s.GROUND);
     assert.equal(events(s, 'land').length, Number(jump));
@@ -218,10 +515,103 @@ test('Две встречные искры можно перепрыгнуть. 
   assert.equal(tap.hero.y, tap.GROUND);
 });
 
+test('Пять жизней. Удар убирает только ближние розовые пули и защищает две секунды', () => {
+  const s = make();
+  assert.deepEqual([s.hero.lives, s.hero.maxLives], [5, 5]);
+  bolt(s, 4.51);
+  s.advanceTo(DT);
+  assert.equal(s.hero.lives, 5);
+  bolt(s, 0, -69.9);
+  const far = bolt(s, 70);
+  const own = bolt(s, 0, -15);
+  own.own = true;
+  bolt(s, -4.5);
+  s.advanceTo(2 * DT);
+  assert.deepEqual(s.bolts, [far, own]);
+  assert.equal(s.hero.lives, 4);
+  near(s.hero.inv, 2);
+  until(s, 2);
+  bolt(s);
+  s.advanceTo(2 + DT);
+  assert.equal(s.hero.lives, 4);
+  bolt(s);
+  s.advanceTo(2 + 2 * DT);
+  assert.equal(s.hero.lives, 3);
+});
+
+test('Уход каждой эскадры и победа над каждым боссом возвращают по жизни, максимум пять', () => {
+  function check(s, lives) {
+    assert.equal(s.hero.lives, Math.min(5, lives + 1));
+    assert.deepEqual(events(s, 'pickup').map(e => e.kind), lives === 5 ? [] : ['shawarma']);
+  }
+  for (const lives of [2, 4, 5]) {
+    for (const bar of [22, 46, 79]) {
+      const s = make({ startBar: bar - .25 });
+      s.hero.lives = lives;
+      until(s, bar * BAR);
+      check(s, lives);
+      assert.equal(s.score, 0);
+    }
+    for (const startBar of [46, 82]) {
+      const s = make({ startBar });
+      s.hero.inv = DURATION;
+      until(s, (startBar + (startBar === 46 ? 5 : 9)) * BAR);
+      s.drainEvents();
+      s.hero.lives = lives;
+      s.boss.hp = 1;
+      s.advanceTo(s.t, { fire: true });
+      until(s, s.t + .5);
+      assert.equal(s.stats.bossesKilled.length, 1);
+      check(s, lives);
+    }
+  }
+});
+
+test('После четырёх тактов без урона накал ускоряет пули до ×1,7 за восемь тактов. Удар сбрасывает его', () => {
+  // Сравниваем первый веер Чашки при разном времени без ударов.
+  function fan(bars, scale) {
+    const s = make({ startBar: 46 - bars });
+    s.hero.inv = DURATION;
+    until(s, 46 * BAR);
+    const shots = s.bolts.filter(b => b.ownerId === s.boss.id);
+    assert.equal(shots.length, 3);
+    for (const b of shots) near(Math.hypot(b.vx, b.vy), 95 * scale);
+    return s;
+  }
+  fan(4, 1);
+  fan(8, 1.35);
+  fan(12, 1.7);
+  const s = fan(13, 1.7);
+  s.hero.inv = 0;
+  bolt(s);
+  s.advanceTo(s.t + DT);
+  assert.equal(s.stats.damageTaken, 1);
+  // Первый залп после передышки — кольцо с обычной скоростью.
+  until(s, 50 * BAR);
+  assert.equal(s.bolts.length, 10);
+  for (const b of s.bolts) near(Math.hypot(b.vx, b.vy), 70);
+});
+
+test('После прямого попадания строй на время стреляет реже только на первом круге', () => {
+  for (const loop of [0, 1]) {
+    const s = make({ startBar: 30, loop });
+    bolt(s);
+    s.advanceTo(s.t + DT);
+    s.hero.inv = DURATION;
+    until(s, 32 * BAR);
+    assert.equal(events(s, 'enemyFire').length > 0, !!loop);
+    until(s, 38 * BAR);
+    const list = s.drainEvents();
+    assert.ok(list.some(e => e.type === 'enemyFire'));
+    assert.equal(list.some(e => e.type === 'beamWarn'), !!loop);
+  }
+});
+
 test('Шаурма, зонт, патроны и рыба. Длительность эффектов и счёт при полных жизнях', () => {
   const s = make();
+  s.hero.lives--;
   give(s, 'shawarma');
-  assert.equal(s.hero.lives, 4);
+  assert.equal(s.hero.lives, 5);
   give(s, 'shawarma');
   assert.equal(s.score, 1000);
   give(s, 'fish');
@@ -281,18 +671,51 @@ test('Супер очищает розовые атаки, защищает че
   for (let i = 1; i <= 3; i++) {
     const at = 82 * BAR + i * BEAT;
     until(s, at - DT);
-    assert.equal(s.boss.hp, 250 - 22 * (i - 1));
+    near(s.boss.hp, 260 * (1 - (i - 1) / 36));
     until(s, at);
-    assert.equal(s.boss.hp, 250 - 22 * i);
+    near(s.boss.hp, 260 * (1 - i / 36));
     assert.equal(extra.hp, 50 - 6 * i);
     assert.equal(s.super.active, true);
     near(s.super.x, s.super.k * s.W);
   }
   until(s, start + 4 * BEAT);
   assert.equal(s.super.active, false);
-  assert.equal(s.hero.lives, 3);
-  assert.deepEqual(s.drainEvents().filter(e => e.type.startsWith('super')).map(e => e.type),
+  assert.equal(s.hero.lives, 5);
+  const list = s.drainEvents();
+  assert.equal(list.filter(e => e.type === 'hit' && e.dmg === 22 && e.big).length, 3);
+  assert.deepEqual(list.filter(e => e.type.startsWith('super')).map(e => e.type),
     ['superStart', 'superPulse', 'superPulse', 'superPulse', 'superEnd']);
+});
+
+test('Активная звезда не заряжается от своих импульсов, убийств и попаданий в такт', () => {
+  const s = make();
+  for (let i = 0; i < 4; i++) give(s, 'fish');
+  until(s, BEAT);
+  const victim = target(s, 60, 100, 2);
+  s.advanceTo(s.t, { super: true });
+  until(s, 2 * BEAT);
+  assert.equal(s.super.active, true);
+  assert.equal(victim.hp, 0);
+  assert.equal(s.stats.kills, 1);
+  assert.equal(s.super.meter, 0);
+
+  target(s, 0, 100, 2);
+  s.advanceTo(s.t, { fire: true });
+  until(s, 2.5 * BEAT);
+  assert.equal(s.super.active, true);
+  assert.equal(s.stats.onBeat, 1);
+  assert.equal(s.stats.hits, 1);
+  assert.equal(s.stats.kills, 2);
+  assert.equal(s.super.meter, 0);
+
+  until(s, 5 * BEAT);
+  assert.equal(s.super.active, false);
+  assert.equal(s.super.meter, 0);
+  target(s, 0, 100, 2);
+  s.advanceTo(s.t, { fire: true });
+  until(s, 5.5 * BEAT);
+  assert.equal(s.stats.kills, 3);
+  assert.equal(s.super.meter, 1 + 2);
 });
 
 test('Чашка меняет веер на колонну и кольцо, живой босс улетает на границе следующей части', () => {
@@ -300,16 +723,16 @@ test('Чашка меняет веер на колонну и кольцо, жи
   s.hero.inv = DURATION;
   assert.equal(s.boss.type, 'cup');
   assert.equal(s.boss.hp, 110);
-  assert.equal(s.bolts.length, 5);
+  assert.equal(s.bolts.length, 3);
   assert.equal(events(s, 'bossIn')[0].id, 'cup');
   until(s, 46.5 * BAR - DT);
-  assert.equal(s.bolts.length, 5);
+  assert.equal(s.bolts.length, 3);
   until(s, 46.5 * BAR);
-  assert.equal(s.bolts.length, 10);
+  assert.equal(s.bolts.length, 6);
   until(s, 48 * BAR);
   assert.equal(s.beams[0].state, 'warn');
   assert.equal(s.beams[0].x, s.hero.x);
-  until(s, 48.5 * BAR);
+  until(s, 48.75 * BAR);
   assert.equal(s.beams[0].state, 'live');
   until(s, 50 * BAR);
   assert.equal(s.bolts.length, 10);
@@ -320,25 +743,29 @@ test('Чашка меняет веер на колонну и кольцо, жи
   assert.deepEqual(s.stats.bossesKilled, []);
 });
 
-test('Чайник стреляет по полдоли, затем даёт три колонны, выпускает чашки и оставляет проход в дожде', () => {
+test('Чайник стреляет по долям, затем даёт три колонны, выпускает чашки и оставляет проход в дожде', () => {
   for (const W of [195, 480]) {
     const s = make({ W, startBar: 82 });
     s.hero.inv = DURATION;
-    assert.equal(s.boss.hp, 250);
+    assert.equal(s.boss.hp, 260);
     assert.equal(s.bolts.length, 1);
     near(s.bolts[0].x, s.boss.x - 53);
     near(s.bolts[0].y, s.boss.y - 25);
-    until(s, s.t + BEAT / 2);
+    until(s, 82 * BAR + BEAT - DT);
+    assert.equal(s.bolts.length, 1);
+    until(s, 82 * BAR + BEAT);
     assert.equal(s.bolts.length, 2);
     assert.notEqual(s.bolts[0].vx, s.bolts[1].vx);
     until(s, 84 * BAR);
     assert.equal(s.beams.length, 3);
     for (let i = 1; i < 3; i++) assert.ok(s.beams[i].x - s.beams[i - 1].x - 13 >= 34);
+    until(s, 85.5 * BAR);
+    assert.equal(s.beams.length, 0);
     until(s, 86 * BAR);
     const minis = s.enemies.filter(e => e.type === 'mini');
     assert.equal(minis.length, 3);
     assert.ok(minis.every(e => e.hp === 4));
-    s.boss.hp = 80;
+    s.boss.hp = 60;
     until(s, 86 * BAR + BEAT);
     const rain = s.bolts.filter(b => b.y < 8 && b.vy > 0);
     assert.ok(rain.length >= 4);
@@ -353,13 +780,61 @@ test('Чайник стреляет по полдоли, затем даёт т�
   }
 });
 
+test('Во время передышки после удара чайник пропускает залп чашками', () => {
+  const s = make({ startBar: 85.5 });
+  bolt(s);
+  until(s, 86 * BAR);
+  assert.equal(s.stats.damageTaken, 1);
+  assert.ok(!s.enemies.some(e => e.type === 'mini'));
+});
+
+test('Урон ограничен с первого выстрела, попадание в такт даёт комбо и заряд', () => {
+  const s = make({ startBar: 46 });
+  s.advanceTo(s.t, { fire: true });
+  until(s, s.t + BEAT);
+  assert.equal(s.stats.hits, 1);
+  assert.equal(s.combo, 1);
+  assert.equal(s.super.meter, 1);
+  const hits = events(s, 'hit');
+  const loss = s.boss.maxHp - s.boss.hp;
+  assert.ok(loss > 0 && loss <= s.boss.maxHp / 20);
+  assert.ok(hits.reduce((sum, e) => sum + e.dmg, 0) > loss);
+});
+
+test('Последний удар убивает босса ровно на границе фразы, за шаг до неё ещё рано', () => {
+  for (const [startBar, bars, hp] of [[46, 5, 110], [82, 9, 260]]) {
+    const s = make({ startBar }), boss = s.boss;
+    const end = (startBar + bars) * BAR;
+    s.hero.inv = DURATION;
+    assert.equal(boss.maxHp, hp);
+    until(s, end - 2 * DT);
+    function hit(count) {
+      for (let i = 0; i < count; i++) {
+        s.bolts.push({ x: boss.x, y: boss.y, vx: 0, vy: 0, own: true });
+      }
+      s.advanceTo(s.t + DT);
+    }
+    hit(hp / 5);
+    near(boss.hp, hp * DT / (bars * BAR));
+    assert.deepEqual(s.stats.bossesKilled, []);
+    hit(1);
+    near(s.t, end);
+    assert.equal(boss.hp, 0);
+    assert.deepEqual(s.stats.bossesKilled, [boss.type]);
+  }
+});
+
 test('У каждого босса три фазы. Смерть убирает снаряды, цепочка взрывов длится четыре доли', () => {
-  for (const [startBar, id] of [[46, 'cup'], [82, 'pot']]) {
+  for (const [startBar, id, bars] of [[46, 'cup', 5], [82, 'pot', 9]]) {
     const s = make({ startBar });
     s.hero.inv = DURATION;
     const boss = s.boss;
     for (let i = 0; i < 13 * BAR / DT && boss.hp > 0; i++) {
+      const before = boss.hp;
       s.advanceTo(startBar * BAR + i * DT, { fire: i % 48 === 0 });
+      assert.ok(boss.hp <= before);
+      assert.ok(boss.hp >= boss.maxHp * (1 - i * DT / (bars * BAR)) - 1e-7);
+      assert.equal(boss.phase, boss.hp <= boss.maxHp / 3 ? 3 : boss.hp <= boss.maxHp * 2 / 3 ? 2 : 1);
     }
     assert.equal(boss.hp, 0);
     assert.deepEqual(s.stats.bossesKilled, [id]);
@@ -401,12 +876,175 @@ test('Строй входит, идёт шагами и стреляет пос�
   until(normal, start + 6 * BEAT);
   assert.equal(normal.bolts.length, 1);
   const b = normal.bolts[0];
-  near(Math.hypot(b.vx, b.vy), 95 + 25 * normal.section.energy);
+  near(Math.hypot(b.vx, b.vy), 72 + 18 * normal.section.energy);
   until(encore, start + 5.3 * BEAT);
   const fast = encore.bolts[0];
   near(Math.hypot(fast.vx, fast.vy), Math.hypot(b.vx, b.vy) * 1.15);
   until(normal, 10 * BAR);
   assert.equal(normal.enemies.length, 15);
+});
+
+const saucers = s => s.enemies.filter(e => e.type === 'saucer' && e.hp > 0 && !e.leaving);
+function clearSaucers(s, keep = 0) {
+  for (const e of saucers(s).slice(keep)) e.hp = 0;
+}
+
+test('Когда осталось не больше двух тарелок, подкрепление ждёт границы полутакта и хотя бы одну долю', () => {
+  for (const [left, late] of [[0, 0], [0, DT], [1, 0], [2, 0], [2, DT]]) {
+    const s = make({ startBar: 6, W: 480, H: 270 });
+    clearSaucers(s, 3);
+    until(s, 7 * BAR - BEAT + late);
+    assert.equal(saucers(s).length, 3);
+    clearSaucers(s, left);
+    const survivors = saucers(s);
+    const at = (late ? 7.5 : 7) * BAR;
+    until(s, at - DT);
+    assert.deepEqual(saucers(s), survivors);
+    until(s, at);
+    const fresh = saucers(s).filter(e => !survivors.includes(e));
+    assert.equal(saucers(s).length, left + 6);
+    assert.equal(fresh.length, 6);
+    assert.ok(fresh.every(e => e.x < 0));
+    clearSaucers(s);
+    until(s, at + 2 * BEAT - DT);
+    assert.equal(saucers(s).length, 0);
+    until(s, at + 2 * BEAT);
+    assert.equal(saucers(s).length, 6);
+    assert.ok(saucers(s).every(e => e.row === 0));
+  }
+});
+
+test('У всех тарелок подкрепления обычная прочность, включая крайние в обоих рядах и на бис', () => {
+  for (const loop of [0, 1]) {
+    const s = make({ startBar: 30, W: 480, H: 270, loop });
+    const hp = 2 * (1 + .35 * loop);
+    for (const [bar, count] of [[31, 7], [31.5, 14]]) {
+      clearSaucers(s);
+      until(s, bar * BAR);
+      const line = saucers(s);
+      assert.equal(line.length, count);
+      for (const e of line) {
+        near(e.hp, hp);
+        near(e.maxHp, hp);
+      }
+    }
+  }
+});
+
+test('Во вступлении четыре тарелки подкрепления не стреляют', () => {
+  const s = make({ startBar: 2.5 });
+  until(s, 3 * BAR);
+  const line = saucers(s);
+  assert.equal(line.length, 4);
+  until(s, 4 * BAR);
+  for (const e of saucers(s)) if (!line.includes(e)) e.hp = 0;
+  until(s, 6 * BAR - DT);
+  assert.deepEqual(saucers(s), line);
+  assert.equal(events(s, 'enemyFire').length, 0);
+});
+
+test('Подкрепление уступает сценарию, не приходит на паузах и при боссах', () => {
+  for (const [bar, count] of [[4, 4], [6, 10], [10, 5], [13, 15], [38, 20], [59, 5], [71, 20]]) {
+    const s = make({ startBar: bar - .5 });
+    clearSaucers(s);
+    until(s, bar * BAR);
+    assert.equal(saucers(s).length, count);
+  }
+  for (const [from, to] of [[20.5, 30], [44.5, 56], [77.5, 95]]) {
+    const s = make({ startBar: from });
+    s.hero.inv = DURATION;
+    clearSaucers(s);
+    for (let bar = Math.ceil(from); bar < to; bar++) {
+      until(s, bar * BAR);
+      assert.equal(saucers(s).length, 0, 'Такт ' + bar);
+      if (bar === 46 || bar === 82) assert.ok(s.boss);
+    }
+  }
+});
+
+test('Быстрая зачистка даёт два ряда. Стороны входа и высоты чередуются', () => {
+  const s = make({ startBar: 30, W: 480, H: 270 });
+  for (let i = 0; i < 4; i++) {
+    clearSaucers(s);
+    const at = (31 + i) * BAR;
+    until(s, at);
+    const line = saucers(s);
+    assert.equal(line.length, i ? 14 : 7);
+    assert.ok(line.every(e => i === 3 ? e.y < 0 : i === 1 ? e.x > s.W : e.x < 0));
+    const y = [.20, .32, .26, .20][i] * s.H;
+    until(s, at + BEAT);
+    if (i === 2) assert.ok(line[0].y > y);
+    until(s, at + 2 * BEAT);
+    near(line[0].y, y);
+    if (i) near(line[7].y, y + 17);
+  }
+  until(s, 36 * BAR);
+  clearSaucers(s);
+  until(s, 37 * BAR);
+  assert.equal(saucers(s).length, 7);
+});
+
+test('Зачистка за шаг до паузы даёт второй ряд, уход уцелевших тарелок — нет', () => {
+  for (const cleared of [true, false]) {
+    const s = make({ startBar: 19.5, W: 480, H: 270 });
+    clearSaucers(s);
+    until(s, 22 * BAR - DT);
+    assert.equal(saucers(s).length, 6);
+    if (cleared) clearSaucers(s);
+    until(s, 22 * BAR);
+    s.advanceTo(30 * BAR);
+    clearSaucers(s);
+    until(s, 31 * BAR);
+    assert.equal(saucers(s).length, cleared ? 14 : 7);
+  }
+});
+
+test('Подкрепление учитывает поворот и пропуск времени, не догоняет игрока на паузе', () => {
+  const s = make({ startBar: 13, W: 480, H: 270 });
+  clearSaucers(s);
+  s.resize(195, 310);
+  s.advanceTo(14.5 * BAR);
+  assert.equal(saucers(s).length, 5);
+  for (const e of saucers(s)) {
+    assert.ok(e.x > 0 && e.x < s.W);
+    near(e.born * DT, 13.5 * BAR);
+  }
+  clearSaucers(s);
+  s.advanceTo(23 * BAR);
+  assert.equal(saucers(s).length, 0);
+  s.advanceTo(47 * BAR);
+  assert.equal(s.boss.type, 'cup');
+  assert.equal(saucers(s).length, 0);
+});
+
+test('Подкрепление ждёт четыре доли после входа. Накал и бис учащают огонь, полный накал даёт второй ряд', () => {
+  for (const [startBar, loop, beats, rows] of [
+    [13, 0, 8, 1], [13, 1, 8, 1], [5.5, 0, 4.75, 1], [1.5, 0, 1.5, 2],
+  ]) {
+    const s = make({ startBar, loop });
+    s.hero.inv = DURATION;
+    // Одна и та же волна на 13,5 такта при нулевом, половинном и полном накале.
+    until(s, 13.25 * BAR);
+    clearSaucers(s);
+    s.drainEvents();
+    until(s, 13.5 * BAR);
+    assert.equal(saucers(s).length, 5 * rows);
+    const first = 13.5 * BAR + 6 * BEAT;
+    const period = Math.round(beats * BEAT * .8 ** loop / DT) * DT;
+    for (const at of [first, first + period]) {
+      until(s, at - DT);
+      assert.equal(events(s, 'enemyFire').length, 0);
+      until(s, at);
+      assert.equal(events(s, 'enemyFire').length, 1);
+    }
+  }
+  const s = make({ startBar: 13 });
+  clearSaucers(s);
+  until(s, 14 * BAR);
+  bolt(s);
+  until(s, 16 * BAR);
+  assert.equal(s.stats.damageTaken, 1);
+  assert.equal(events(s, 'enemyFire').length, 0);
 });
 
 test('У кометы сначала след на одну долю, при падении нет искр, бита превращает её в снаряд', () => {
@@ -453,19 +1091,19 @@ test('Комбо поднимает множитель до ×8, без дейс
   s.advanceTo(s.t + DT);
   assert.equal(s.combo, 0);
   assert.equal(s.mult, 1);
-  assert.equal(s.hero.inv, 1.4);
+  assert.equal(s.hero.inv, 2);
   assert.equal(s.hero.state, 'hurt');
   bolt(s);
   s.advanceTo(s.t + DT);
-  assert.equal(s.hero.lives, 2);
-  for (let i = 0; i < 2; i++) {
-    until(s, s.t + 1.4);
+  assert.equal(s.hero.lives, 4);
+  for (let i = 0; i < 4; i++) {
+    until(s, s.t + 2);
     bolt(s);
     s.advanceTo(s.t + DT);
   }
   assert.equal(s.status, 'dead');
   assert.equal(s.hero.state, 'dead');
-  assert.equal(s.stats.damageTaken, 3);
+  assert.equal(s.stats.damageTaken, 5);
   const end = s.t;
   s.advanceTo(DURATION);
   assert.equal(s.t, end);
@@ -495,7 +1133,7 @@ test('Смена ширины в прыжке сохраняет высоту, �
   }
   s.resize(195, 310);
   near(left.x / s.W, ratio);
-  until(s, 17 * BAR);
+  until(s, 17.25 * BAR);
   near(s.hero.y, s.GROUND);
   assert.equal(warn.state, 'live');
   near(warn.x, s.hero.x);
@@ -521,7 +1159,7 @@ test('Поворот во время предупреждения и полёт�
   near(impact.x, expected * s.W, 2);
 });
 
-test('startBar пропускает прошлые события, восстанавливает только последний действующий строй', () => {
+test('startBar пропускает прошлые события, восстанавливает действующий строй или босса', () => {
   const s = make({ startBar: 34 });
   near(s.t, 34 * BAR);
   assert.equal(s.bar, 34);
@@ -539,6 +1177,12 @@ test('startBar пропускает прошлые события, восста�
   assert.equal(make({ startBar: 26 }).enemies.length, 1);
   assert.equal(make({ startBar: 46 }).enemies.length, 1);
   assert.equal(make({ startBar: 82 }).enemies.length, 1);
+  for (const bar of [46, 82]) {
+    const mid = make({ startBar: bar + 1 });
+    near(mid.boss.born * DT, bar * BAR);
+    assert.equal(mid.boss.hp, mid.boss.maxHp);
+    assert.equal(saucers(mid).length, 0);
+  }
   const late = make({ startBar: 94.75 });
   until(late, DURATION);
   assert.equal(late.status, 'won');
@@ -556,16 +1200,16 @@ test('После паузы часы догоняют песню, физика �
   s.advanceTo(83 * BAR);
   assert.equal(s.section.id, 'final');
   assert.equal(s.boss.type, 'pot');
-  assert.equal(s.boss.hp, 250);
+  assert.equal(s.boss.hp, 260);
   s.advanceTo(DURATION + 1);
   assert.equal(s.status, 'won');
   assert.equal(s.t, DURATION);
   const beam = make({ startBar: 16 });
   until(beam, beam.t + 2 * BEAT);
   assert.equal(beam.beams[0].state, 'warn');
-  beam.advanceTo(beam.t + 4 * BEAT);
+  beam.advanceTo(beam.t + 5 * BEAT);
   assert.equal(beam.beams.length, 0);
-  assert.equal(beam.hero.lives, 3);
+  assert.equal(beam.hero.lives, 5);
 });
 
 test('Одинаковый сид и ввод дают одни события и состояние независимо от частоты кадров', () => {
@@ -584,8 +1228,8 @@ test('Одинаковый сид и ввод дают одни события �
 
 test('Вся песня без стрельбы игрока. Секции, предел строя, расстояние до снарядов и проходы', () => {
   for (const [W, H] of [[195, 310], [480, 270], [630, 290], [190, 250], [275, 410]]) {
-    const s = make({ W, H });
-    // Здесь проверяется расписание всех волн вплоть до конца, выживание проверяют боты.
+    // На этом сиде герой не подбирает зонт и не прореживает строй отражениями.
+    const s = make({ W, H, seed: 3 });
     s.hero.inv = DURATION + 1;
     const seen = new WeakSet(), sections = [];
     let peak = 0, beats = 0, closest = Infinity, gap = Infinity;
@@ -594,6 +1238,7 @@ test('Вся песня без стрельбы игрока. Секции, пр
       for (const e of s.drainEvents()) {
         if (e.type === 'section') sections.push(e.section);
         if (e.type === 'beat') assert.equal(e.n, beats++);
+        if (e.type === 'pickup') assert.notEqual(e.kind, 'umbrella');
       }
       peak = Math.max(peak, s.enemies.filter(e => e.type === 'saucer').length);
       for (const b of s.bolts) {
@@ -612,10 +1257,20 @@ test('Вся песня без стрельбы игрока. Секции, пр
     assert.equal(s.status, 'won');
     assert.equal(beats, DURATION / BEAT + 1);
     assert.deepEqual(sections, SECTIONS);
+    assert.equal(s.stats.reflected, 0);
     assert.equal(peak, 40);
     assert.ok(Number.isFinite(closest) && closest >= 60);
     assert.ok(Number.isFinite(gap) && gap >= 34);
   }
+});
+
+test('На узком поле зонт отражает выстрелы строя без помощи игрока', () => {
+  const s = make({ W: 190, H: 250 });
+  s.hero.inv = DURATION;
+  for (let i = 0; i <= 71 * BAR / DT; i++) s.advanceTo(i * DT, { jump: i % 120 < 55 });
+  assert.ok(s.stats.reflected > 0);
+  assert.ok(s.stats.kills > 0);
+  assert.ok(s.enemies.filter(e => e.type === 'saucer').length < 40);
 });
 
 test('Высота входа, планирования и боссов учитывает свободное место высокого телефона', () => {
@@ -646,9 +1301,9 @@ test('Дальность и спад урона совпадают на всём
       s.advanceTo(.2);
       s.advanceTo(.2, { fire: true });
       const p = s.pellets[3];
-      near(p.life * 420, range);
+      near(p.life * 640, range);
       const e = target(s, 0, s.GROUND - p.y + distance + 5, 50, 2);
-      until(s, s.t + range / 420 + DT);
+      until(s, s.t + range / 640 + DT);
       near(50 - e.hp, distance > range ? 0 : 1 - .5 * distance / range);
       assert.equal(s.pellets.length, 0);
     }
@@ -754,8 +1409,10 @@ test('Проекторы занимают место под нижним ряд�
       near(s.beams.find(b => b.ownerId === p.id).y0, p.y);
     }
     for (const e of s.enemies) if (e.type === 'saucer') e.hp = 0;
-    until(s, s.t + .5);
+    until(s, 35 * BAR - DT);
     near(pair[0].y, Math.round(Math.max(0, H - 300) * .6) + .28 * Math.min(H, 300));
+    until(s, 35.5 * BAR);
+    near(pair[0].y, bottom() + 24);
   }
 });
 
@@ -810,12 +1467,12 @@ test('При заполнении всех 40 мест следующий стр
   assert.ok(saucers().some(e => !old.includes(e) && !e.leaving && e.x > 0 && e.x < s.W));
 });
 
-test('До 20-й секунды двух розовых выстрелов недостаточно, чтобы отнять все три жизни', () => {
+test('До 20-й секунды двух розовых выстрелов недостаточно, чтобы отнять все пять жизней', () => {
   for (const [W, H] of [[195, 310], [225, 356], [480, 270], [633, 293]]) {
     const s = make({ W, H });
     until(s, 20);
     assert.equal(s.status, 'play');
-    assert.equal(s.hero.lives + s.stats.damageTaken, 3);
+    assert.equal(s.hero.lives + s.stats.damageTaken, 5);
     assert.equal(events(s, 'enemyFire').length, 2);
   }
 });

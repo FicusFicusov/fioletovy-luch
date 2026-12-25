@@ -15,7 +15,7 @@ export const hints = {
   },
   keyboard: {
     move: '← → или A D — бегать',
-    fire: 'X, J или мышь — дробовик. В такт — двойной урон',
+    fire: 'X или J — огонь, целится сам. Мышь — целишься ты',
     bat: 'C, K или правая кнопка — бита. Отбивает лучи',
     super: 'V, L или Enter — фиолетовый луч',
     jump: 'Пробел — прыжок через искры',
@@ -26,14 +26,22 @@ export function createInput(canvas, deck, actions) {
   const keyboard = new Set(), fingers = new Map(), taps = new Set();
   const aim = { x: 0, y: 0 };
   const controls = { move: 0, jump: false, fire: false, bat: false, super: false, aim: null };
-  let mouse = 0, aiming = false, startHeld = false, quickMove = 0;
+  const path = [];
+  let mouse = 0, aiming = false, startHeld = false, padFireHeld = false, quickMove = 0;
+  let lastFire = -Infinity;
   let left = 0, top = 0, units = 1;
+
+  function auto() {
+    aiming = false;
+    controls.aim = null;
+    path.length = 0;
+  }
 
   function resize(rect, unitsPerPixel) {
     left = rect.left;
     top = rect.top;
     units = unitsPerPixel;
-    aiming = false;
+    auto();
   }
 
   function tap(action) {
@@ -53,6 +61,10 @@ export function createInput(canvas, deck, actions) {
       if (!event.repeat) actions.pause();
     } else if (state === 'play' && keys[code]) {
       if (!event.repeat) {
+        if (keys[code] === 'fire') {
+          lastFire = event.timeStamp ?? performance.now();
+          auto();
+        }
         keyboard.add(code);
         tap(keys[code]);
       }
@@ -74,25 +86,37 @@ export function createInput(canvas, deck, actions) {
   function point(event) {
     aim.x = (event.clientX - left) * units;
     aim.y = (event.clientY - top) * units;
-    aiming = true;
   }
 
   // mousedown приходит и для второй одновременно нажатой кнопки мыши.
   canvas.addEventListener('mousedown', event => {
-    if (actions.state() !== 'play' || (event.button !== 0 && event.button !== 2)) return;
-    event.preventDefault();
+    if (actions.state() !== 'play') return;
     point(event);
+    aiming = true;
+    if (event.button !== 0 && event.button !== 2) return;
+    event.preventDefault();
     mouse |= event.button === 0 ? 1 : 2;
     tap(event.button === 0 ? 'fire' : 'bat');
   });
-  window.addEventListener('mouseup', event => { mouse &= event.buttons; });
+  window.addEventListener('mouseup', event => {
+    mouse &= event.buttons;
+    if (!mouse && event.target !== canvas) auto();
+  });
   window.addEventListener('mousemove', event => {
     if (actions.state() !== 'play') return;
     mouse &= event.buttons;
-    if (mouse || event.target === canvas) point(event);
-    else aiming = false;
+    point(event);
+    if (!mouse && event.target !== canvas) return auto();
+    if (aiming) return;
+    // Путь в CSS-пикселях, без учёта масштаба поля.
+    const x = event.clientX, y = event.clientY, t = event.timeStamp ?? performance.now();
+    while (path.length && t - path[0].t > 350) path.shift();
+    const prev = path.at(-1);
+    const length = prev ? prev.length + Math.hypot(x - prev.x, y - prev.y) : 0;
+    path.push({ x, y, t, length });
+    if (length - path[0].length > 48 && t - lastFire > 1500) aiming = true;
   });
-  canvas.addEventListener('mouseleave', () => { if (!mouse) aiming = false; });
+  canvas.addEventListener('mouseleave', () => { if (!mouse) auto(); });
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   deck.addEventListener('contextmenu', event => event.preventDefault());
 
@@ -110,7 +134,7 @@ export function createInput(canvas, deck, actions) {
   deck.addEventListener('pointerdown', event => {
     if (actions.state() !== 'play') return;
     event.preventDefault();
-    aiming = false;
+    auto();
     setFinger(event.pointerId, event.target.closest('[data-action]'));
   });
   window.addEventListener('pointermove', event => {
@@ -133,7 +157,9 @@ export function createInput(canvas, deck, actions) {
     keyboard.clear();
     taps.clear();
     quickMove = 0;
-    aiming = false;
+    auto();
+    lastFire = -Infinity;
+    padFireHeld = false;
     mouse = 0;
   }
   window.addEventListener('blur', clear);
@@ -141,12 +167,11 @@ export function createInput(canvas, deck, actions) {
   let gamepads = !!navigator.getGamepads;
   function read() {
     // Короткое касание между двумя кадрами должно попасть в симуляцию хотя бы раз.
-    let l = false, r = false, stick = 0, start = false;
+    let l = false, r = false, stick = 0, start = false, padFire = false;
     controls.jump = taps.has('jump');
     controls.fire = taps.has('fire') || !!(mouse & 1);
     controls.bat = taps.has('bat') || !!(mouse & 2);
     controls.super = taps.has('super');
-    controls.aim = aiming ? aim : null;
     taps.clear();
     for (const code of keyboard) {
       const action = keys[code];
@@ -171,12 +196,16 @@ export function createInput(canvas, deck, actions) {
         if (b[14]?.pressed) l = true;
         if (b[15]?.pressed) r = true;
         if (b[0]?.pressed) controls.jump = true;
-        if (b[2]?.pressed || b[7]?.pressed) controls.fire = true;
+        if (b[2]?.pressed || b[7]?.pressed) padFire = true;
         if (b[1]?.pressed || b[5]?.pressed) controls.bat = true;
         if (b[3]?.pressed) controls.super = true;
         if (b[9]?.pressed) start = true;
       }
     }
+    if (padFire && !padFireHeld) auto();
+    padFireHeld = padFire;
+    if (padFire) controls.fire = true;
+    controls.aim = aiming ? aim : null;
     // При скольжении важнее та стрелка, на которой палец сейчас.
     controls.move = l || r ? Number(r) - Number(l) : quickMove || stick;
     quickMove = 0;

@@ -3,8 +3,12 @@ import { BEAT, BAR, BARS, SCRIPT, sectionAt } from './song.js';
 // Вся сетка песни, в том числе половинки долей, попадает на целые шаги.
 const HZ = 120, DT = 1 / HZ, B = BEAT * HZ, BAR_T = BAR * HZ;
 const END = BARS * BAR_T, EPS = 1e-8, DEG = Math.PI / 180;
-const AUTO_SLOPE = Math.tan(42 * DEG);
+export const PELLET_SPEED = 640, WARN_BEATS = 3;
+const AUTO_SLOPE = Math.tan(60 * DEG), MOUSE_LIMIT = 78 * DEG;
+const WARNING = WARN_BEATS * B;
 const ROW = 17, ENTRY = 2 * B;
+const REINFORCEMENTS = [[3, 5.5], [6, 21], [31, 45], [57, 78]];
+const ENTRIES = ['left', 'right', 'arc', 'top'], HEIGHTS = [.20, .32, .26];
 const PROJECTOR_GAP = 24, PROJECTOR_STOP = 128, PAIR = 56;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const unit = v => clamp(v, 0, 1);
@@ -21,7 +25,7 @@ const TYPES = {
   // Ширина, высота, прочность, очки.
   saucer: [19, 11, 2, 100], gull: [17, 13, 2, 150],
   comet: [13, 13, 3, 200], projector: [31, 17, 18, 400],
-  mini: [15, 13, 4, 150], cup: [55, 38, 110, 5000], pot: [66, 46, 250, 15000],
+  mini: [15, 13, 4, 150], cup: [55, 38, 110, 5000], pot: [66, 46, 260, 15000],
 };
 
 function prune(list, keep) {
@@ -33,9 +37,11 @@ function prune(list, keep) {
 export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar = 0 }) {
   let tick = clamp(Math.round(startBar * BAR_T), 0, END);
   let cursor = 0, nextId = 1, rng = seed >>> 0;
+  let lastHurt = tick, clearAt = tick, nextEntry = 0, doubleRow = false;
   let lastShot = -Infinity, lastBat = -Infinity, hurtUntil = 0, pumping = false;
-  let lastCombo = tick, hintUntil = 0, superStart = 0, pulses = 0;
+  let lastCombo = tick, hintUntil = 0, superStart = 0, pulses = 0, slowUntil = 0;
   let fireHeld = false, batHeld = false, jumpHeld = false, superHeld = false;
+  let locked = null, angle = 0;
   let events = [];
   const groups = [], projectors = [], arrivals = [];
   const enemies = [], bolts = [], beams = [], waves = [], pellets = [], pickups = [];
@@ -50,19 +56,19 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   }
   const h = {
     x: W / 2, y: H - 26, vx: 0, vy: 0, face: 1, state: 'idle',
-    runPhase: 0, aim: 0, recoil: 0, pump: 0, batT: -1, inv: 0, lives: 3,
-    maxLives: 4, shield: 0, shells: 0, kind: hero,
+    runPhase: 0, aim: 0, recoil: 0, pump: 0, batT: -1, inv: 0, lives: 5,
+    maxLives: 5, shield: 0, shells: 0, kind: hero,
   };
   const star = { meter: 0, ready: false, active: false, k: 0, x: 0 };
   const stats = {
-    shots: 0, onBeat: 0, kills: 0, reflected: 0, parries: 0,
+    shots: 0, hits: 0, onBeat: 0, kills: 0, reflected: 0, parries: 0,
     damageTaken: 0, bossesKilled: [], accuracyOnBeat: 0,
   };
   const sim = {
     t: 0, beat: 0, bar: 0, section: null, W, H, GROUND: H - 26, loop,
     hero: h, enemies, bolts, beams, waves, pellets, pickups, super: star,
     score: 0, combo: 0, mult: 1, bestCombo: 0, stats, boss: null, hint: null,
-    status: 'play', resize, advanceTo,
+    target: null, pointer: null, status: 'play', resize, advanceTo,
     drainEvents() {
       const out = events;
       events = [];
@@ -90,6 +96,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   }
 
   function charge(n) {
+    if (star.active) return;
     star.meter = Math.min(100, star.meter + n);
     if (star.meter === 100 && !star.ready) {
       star.ready = true;
@@ -97,9 +104,13 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     }
   }
 
-  function hurt() {
+  function hurt(direct = false) {
     if (h.inv || star.active || sim.status !== 'play') return;
-    h.inv = 1.4;
+    h.inv = 2;
+    lastHurt = tick;
+    // На первом круге после пули или столкновения даём освоиться без биты.
+    if (direct && !loop) slowUntil = tick + 9 * BAR_T;
+    prune(bolts, b => b.own || dist2(h.x, h.y - 9, b) >= 70 * 70);
     hurtUntil = tick + .2 * HZ;
     stats.damageTaken++;
     combo(0);
@@ -110,9 +121,27 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     }
   }
 
+  // Чем дольше игрок без ударов, тем злее враги. Удар сбрасывает накал.
+  function heat() {
+    return unit(((tick - lastHurt) / BAR_T - 4) / 8);
+  }
+
+  function canFire(at) {
+    // Три такта на передышку, ещё шесть — залпы раз в два такта, без новых колонн.
+    return at >= slowUntil || (at >= slowUntil - 6 * BAR_T && at % (2 * BAR_T) === 0);
+  }
+
+  function rest() {
+    if (h.lives >= h.maxLives || h.lives <= 0) return;
+    h.lives++;
+    emit('pickup', h.x, h.y, { kind: 'shawarma' });
+  }
+
   function damage(e, dmg, big = false) {
     if (!alive(e)) return;
-    e.hp = Math.max(0, e.hp - dmg);
+    // До конца фразы ограничиваем только потерю прочности.
+    const floor = isBoss(e) ? e.maxHp * (1 - unit((tick - e.born) / e.minAge)) : 0;
+    e.hp = Math.min(e.hp, Math.max(floor, e.hp - dmg));
     e.hurt = 1;
     emit('hit', e.x, e.y, { dmg, big });
     if (e.hp > EPS) return;
@@ -122,7 +151,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     stats.kills++;
     emit('kill', e.x, e.y, { enemy: e.type, score });
     combo(sim.combo + 1);
-    charge(4);
+    charge(2);
     if (e.type === 'projector') prune(beams, b => b.ownerId !== e.id || b.state !== 'warn');
     if (!isBoss(e)) return;
     e.dying = true;
@@ -130,6 +159,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     e.charge = 0;
     stats.bossesKilled.push(e.type);
     emit('bossKill', e.x, e.y, { id: e.type });
+    rest();
     prune(bolts, b => b.own || b.ownerId !== e.id);
     prune(beams, b => b.state === 'reflected' || b.ownerId !== e.id);
     for (const m of enemies) if (m.type === 'mini') m.leaving = true;
@@ -165,20 +195,71 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     }
   }
 
-  function autoAim() {
-    let best = Infinity, target = 0;
+  function chooseTarget(pointer) {
+    let best = Infinity, target = null, urgent = false;
     for (const e of enemies) {
-      if (!alive(e)) continue;
+      if (!alive(e) || e.x < -e.w / 2 || e.x > W + e.w / 2 || e.y < -e.h / 2) continue;
+      if (pointer) {
+        const d = dist2(pointer.x, pointer.y, e);
+        if (e === locked && d < 30 * 30) return e;
+        if (isBoss(e)) {
+          if (Math.abs(e.x - pointer.x) > e.w / 2 + 10 || Math.abs(e.y - pointer.y) > e.h / 2 + 10) continue;
+        } else if (d >= 24 * 24) continue;
+        if (d < best) {
+          best = d;
+          target = e;
+        }
+        continue;
+      }
       const dx = e.x - h.x, dy = h.y - 12 - e.y;
       if (dy <= 0 || Math.abs(dx) > dy * AUTO_SLOPE) continue;
-      const divingGull = e.type === 'gull' && e.diving && e.vy >= 0;
-      const rank = Math.abs(dx) / dy + .002 * dy - (divingGull ? 2 : 0);
-      if (rank < best) {
+      const diving = e.type === 'gull' && e.diving && e.vy >= 0;
+      if (urgent && !diving) continue;
+      const rank = Math.abs(dx) / dy + .002 * dy - (e === locked ? .18 : 0);
+      if (rank < best || (diving && !urgent)) {
+        urgent = diving;
         best = rank;
-        target = Math.atan2(dx, dy);
+        target = e;
       }
     }
     return target;
+  }
+
+  function aimAt(pointer, turn) {
+    if (!!pointer !== !!sim.pointer) locked = null;
+    if (pointer) {
+      sim.pointer ??= {};
+      sim.pointer.x = pointer.x;
+      sim.pointer.y = pointer.y;
+    } else sim.pointer = null;
+    locked = chooseTarget(pointer);
+    if (locked) {
+      const { id, x, y, w, h, type } = locked;
+      if (sim.target?.id !== id) sim.target = { id, x, y, w, h, type };
+      sim.target.x = x;
+      sim.target.y = y;
+    } else sim.target = null;
+
+    const p = locked || pointer;
+    angle = 0;
+    if (p) {
+      let dx = p.x - h.x, dy = h.y - 12 - p.y;
+      // Время встречи при постоянной скорости. Строй шагает рывками.
+      if (locked && locked.type !== 'saucer') {
+        const { vx, vy } = locked;
+        const a = sq(PELLET_SPEED) - sq(vx) - sq(vy);
+        if (a > 0) {
+          const b = dx * vx - dy * vy;
+          const t = (b + Math.sqrt(b * b + a * (dx * dx + dy * dy))) / a;
+          dx += vx * t;
+          dy -= vy * t;
+        }
+      }
+      angle = pointer ? clamp(Math.atan2(dx, Math.max(dy, 10)), -MOUSE_LIMIT, MOUSE_LIMIT)
+        : Math.atan2(dx, dy);
+    }
+    if (pointer) h.aim = angle;
+    else if (turn) h.aim += (angle - h.aim) * 26 * DT;
   }
 
   function shoot(time, tap) {
@@ -187,6 +268,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
       return;
     }
     lastShot = time;
+    if (!sim.pointer && locked) h.aim = angle;
     pumping = true;
     h.recoil = 1;
     h.pump = 0;
@@ -194,11 +276,11 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     const shells = h.shells > 0, count = shells ? 13 : 7, spread = (shells ? 20 : 9) * DEG;
     const x = h.x, y = h.y - 12;
     // Дальность от точки прицеливания. У летящей дроби она сохраняется при повороте.
-    const shot = { hit: false, range: Math.max(230, sim.GROUND - 40) };
+    const shot = { hit: false, aim: h.aim, range: Math.max(230, sim.GROUND - 40) };
     for (let i = 0; i < count; i++) {
       const a = h.aim + spread * (2 * i / (count - 1) - 1);
-      pellets.push({ x, y, vx: 420 * Math.sin(a), vy: -420 * Math.cos(a),
-        life: shot.range / 420, hot, shot });
+      pellets.push({ x, y, vx: PELLET_SPEED * Math.sin(a), vy: -PELLET_SPEED * Math.cos(a),
+        life: shot.range / PELLET_SPEED, hot, shot });
     }
     stats.shots++;
     if (hot) stats.onBeat++;
@@ -208,10 +290,6 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   }
 
   function controls(input, time) {
-    if (input.aim) {
-      const dx = input.aim.x - h.x, dy = h.y - 12 - input.aim.y;
-      h.aim = clamp(Math.atan2(dx, dy), -70 * DEG, 70 * DEG);
-    }
     if (input.jump && !jumpHeld && h.y >= sim.GROUND) {
       h.vy = -GRAVITY * .31;
       emit('jump', h.x, h.y);
@@ -251,7 +329,6 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
         emit('land', h.x, h.y);
       }
     }
-    if (!input.aim) h.aim += (autoAim() - h.aim) * 12 * DT;
     const age = sim.t - lastShot;
     h.recoil = unit(1 - age / .14);
     h.pump = age < .32 ? unit((age - .12) / .20) : 0;
@@ -266,19 +343,34 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   function updatePellets() {
     for (const p of pellets) {
       const dt = Math.min(DT, p.life);
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.life -= dt;
+      const dx = p.vx * dt, dy = p.vy * dt;
+      const x = p.x + dx / 2, y = p.y + dy / 2;
+      const w = Math.abs(dx) + EPS, h = Math.abs(dy) + EPS;
+      let first = null, at = dt;
       for (const e of enemies) {
-        if (!alive(e) || Math.abs(p.x - e.x) > e.w / 2 + EPS || Math.abs(p.y - e.y) > e.h / 2 + EPS) continue;
-        if (p.hot && !p.shot.hit) {
+        if (Math.abs(x - e.x) * 2 > e.w + w || Math.abs(y - e.y) * 2 > e.h + h || !alive(e)) continue;
+        // Проверяем весь отрезок за шаг, в том числе касание угла.
+        const tx = p.vx ? (e.x - p.x) / p.vx : 0, rx = p.vx ? Math.abs(e.w / (2 * p.vx)) : Infinity;
+        const ty = p.vy ? (e.y - p.y) / p.vy : 0, ry = p.vy ? Math.abs(e.h / (2 * p.vy)) : Infinity;
+        const enter = Math.max(0, tx - rx, ty - ry);
+        if (enter > Math.min(at, tx + rx, ty + ry) + EPS) continue;
+        first = e;
+        at = enter;
+      }
+      p.x += p.vx * at;
+      p.y += p.vy * at;
+      p.life -= at;
+      if (first) {
+        if (!p.shot.hit) {
           p.shot.hit = true;
-          combo(sim.combo + 1);
-          charge(2);
+          stats.hits++;
+          if (p.hot) {
+            combo(sim.combo + 1);
+            charge(1);
+          }
         }
-        damage(e, (p.hot ? 2 : 1) * (.5 + .5 * p.life * 420 / p.shot.range), p.hot);
+        damage(first, (p.hot ? 2 : 1) * (.5 + .5 * p.life * PELLET_SPEED / p.shot.range), p.hot);
         p.life = 0;
-        break;
       }
     }
     prune(pellets, p => p.life > EPS && p.y >= 0 && p.x >= 0 && p.x <= W);
@@ -286,6 +378,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
 
   function hostile(e, x, y, angle, v, big = false) {
     if (sq(x - h.x) + sq(y - h.y + 9) < 60 * 60) return;
+    v *= 1 + 0.7 * heat();
     bolts.push({ x, y, vx: v * boltScale * Math.sin(angle), vy: v * boltScale * Math.cos(angle),
       own: false, big, ownerId: e.id });
   }
@@ -331,9 +424,9 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
         const dx = Math.abs(b.x - h.x), dy = Math.abs(b.y - h.y + 9);
         const r = h.batT >= 0 ? reach : h.shield > 0 ? 18 : 0;
         if (r && dx * dx + dy * dy <= r * r) reflect(b);
-        else if (dx <= 5.5 && dy <= 13.5) {
+        else if (dx <= 4.5 && dy <= 13.5) {
           b.spent = true;
-          hurt();
+          hurt(true);
         }
       }
     }
@@ -354,14 +447,15 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
           bolts.push(b);
         }
       } else if (flying && Math.abs(e.x - h.x) < 4 + e.w / 2 && Math.abs(e.y - h.y + 9) < 9 + e.h / 2) {
-        hurt();
+        hurt(true);
       }
     }
   }
 
   function warn(e, x) {
+    if (tick < slowUntil) return;
     const b = { ownerId: e.id, x: clamp(x, 7, W - 7), y0: e.y, y1: sim.GROUND,
-      w: 13, state: 'warn', k: 0, liveAt: tick + 2 * B };
+      w: 13, state: 'warn', k: 0, liveAt: tick + WARNING };
     // На телефоне оставляем проход между парой прицельных лучей.
     if (W < 300 && e.pattern === 'aim' && e.count === 2) b.outward = e.slot ? 1 : -1;
     beams.push(b);
@@ -387,7 +481,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   function updateBeams() {
     for (const b of beams) {
       if (b.state === 'warn') {
-        b.k = unit(1 - (b.liveAt - tick) / (2 * B));
+        b.k = unit(1 - (b.liveAt - tick) / WARNING);
         if (tick < b.liveAt) continue;
         b.state = 'live';
         b.end = b.liveAt + 1.25 * B;
@@ -465,7 +559,10 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
 
   // Уцелевшие тарелки остаются в порядке рядов, даже если крайний ряд выбит целиком.
   function trimGroups() {
-    for (const g of groups) prune(g.members, alive);
+    for (const g of groups) {
+      prune(g.members, alive);
+      if (g.extra && !g.members.length) doubleRow = clearAt - g.born < 2 * BAR_T;
+    }
     prune(groups, g => g.members.length);
     prune(projectors, e => alive(e) && tick < e.until);
   }
@@ -511,9 +608,34 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     }
   }
 
+  function columns() {
+    return clamp(Math.floor((W - 40) / 27), 5, 9);
+  }
+
+  function reinforce() {
+    // Последняя тарелка может погибнуть в конце этого же шага.
+    if (groups.reduce((n, g) => n + g.members.length, 0) > 2 || sim.boss || arrivals.some(a => a.entry)) {
+      clearAt = tick;
+      return;
+    }
+    const bar = Math.max(REINFORCEMENTS[0][0], Math.ceil((clearAt + B) / (2 * B)) / 2);
+    if (bar * BAR_T > tick) return;
+    clearAt = tick;
+    if (!REINFORCEMENTS.some(([from, to]) => bar >= from && bar < to)) return;
+    for (let i = cursor; i < SCRIPT.length && SCRIPT[i].bar < bar + 1; i++) {
+      if (['line', 'formation', 'leave'].includes(SCRIPT[i].type)) return;
+    }
+    const i = nextEntry++;
+    const count = Math.min(columns(), bar < 6 ? 4 : bar < 22 ? 6 : 7);
+    formation({ bar, extra: true, count,
+      rows: bar >= 13 && (doubleRow || heat() === 1) ? 2 : 1, enter: ENTRIES[i % ENTRIES.length],
+      y: HEIGHTS[i % HEIGHTS.length], fire: bar < 6 ? 0 : 8 - 6.5 * heat() }, bar * BAR_T);
+    doubleRow = false;
+  }
+
   function formation(entry, born) {
     trimGroups();
-    const cols = entry.count || clamp(Math.floor((W - 40) / 27), 5, 9);
+    const cols = entry.count || columns();
     let space = 40, leaving = false;
     for (const e of enemies) if (e.type === 'saucer' && e.hp > 0) {
       space--;
@@ -527,17 +649,18 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     }
     const count = Math.min(space, cols * (entry.rows || 1));
     const rows = Math.ceil(count / cols);
-    // В начале по одному выстрелу от линии и строя. До 20-й секунды их всего два.
-    const every = entry.bar < 13 ? 24 : entry.bar < 22 ? 4 : entry.fire;
-    const first = entry.bar < 10 ? entry.fire : every;
+    // У первых двух стреляющих строев сценария по выстрелу до 20-й секунды.
+    const every = entry.extra || entry.bar >= 22 ? entry.fire : entry.bar < 13 ? 24 : 4;
+    const first = entry.extra ? 4 * B : interval(entry.bar < 10 ? entry.fire : every);
     const g = {
+      extra: entry.extra,
       x: W / 2, y: Math.min(enemyY(entry.y), sim.GROUND - 118 - (rows - 1) * ROW),
       fraction: entry.y,
       cols, rows, spacing: 27, members: [], dir: entry.enter === 'right' ? -1 : 1,
       born, enter: entry.enter, step: -Infinity, dx: 0, dy: 0, gun: null,
       period: entry.fire ? interval(every) : Infinity,
     };
-    g.fireAt = entry.fire ? born + ENTRY + interval(first) : Infinity;
+    g.fireAt = entry.fire ? born + ENTRY + first : Infinity;
     groups.push(g);
     for (let i = 0; i < count; i++) {
       const e = spawn('saucer', W / 2, -12, born);
@@ -597,7 +720,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     }
     positionGroup(g, below);
     if (tick > g.fireAt) g.fireAt += Math.ceil((tick - g.fireAt) / g.period) * g.period;
-    if (tick < g.fireAt - B / 2) return;
+    if (tick < g.fireAt - B / 2 || !canFire(g.fireAt)) return;
     if (!g.gun || !alive(g.gun)) g.gun = pickGun(g);
     const e = g.gun;
     e.charge = unit(1 - (g.fireAt - tick) / (B / 2));
@@ -606,7 +729,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
       // В спокойных частях песни прицел шире. В припеве приходится чаще уходить.
       const spread = 55 + 140 * (1 - sim.section.energy);
       const a = Math.atan2(h.x - e.x + (random() - .5) * spread, h.y - 9 - muzzle);
-      hostile(e, e.x, muzzle, a, 95 + 25 * sim.section.energy);
+      hostile(e, e.x, muzzle, a, 72 + 18 * sim.section.energy);
       emit('enemyFire', e.x, muzzle);
       g.gun = null;
       g.fireAt += g.period;
@@ -646,7 +769,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
       : e.y + clamp(targetY - e.y, -90 * DT, 90 * DT);
     place(e, x, y);
     for (const b of beams) if (b.ownerId === e.id) b.y0 = y;
-    e.charge = unit(1 - (e.next - tick) / (B / 2));
+    e.charge = e.next < slowUntil ? 0 : unit(1 - (e.next - tick) / (B / 2));
     if (tick === e.next) {
       warn(e, e.x);
       e.lead = null;
@@ -728,52 +851,61 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   function cupAttack(e, mode, time) {
     const y = e.y + e.h / 2;
     if (mode === 1) {
-      if (time % interval(4) === 0) {
+      // На первом круге один залп колонн за два такта.
+      if (time % interval(8) === 0) {
         warn(e, h.x);
         if (e.phase >= 2) warn(e, h.x < W / 2 ? h.x + 52 : h.x - 52);
       }
       return;
     }
     const fan = mode === 0, period = interval(fan ? 2 : 4);
+    if (!canFire(tick + (period - time % period) % period)) return;
     e.charge = unit(1 - (period - time % period) / (B / 2));
     if (time % period) return;
-    const n = (fan ? 5 : 10) + 2 * (e.phase - 1);
+    const n = (fan ? 3 : 10) + 2 * (e.phase - 1);
     const angle = Math.atan2(h.x - e.x, h.y - 9 - y);
     for (let i = 0; i < n; i++) {
       const a = angle + (fan ? (i - (n - 1) / 2) * .24 : i * Math.PI * 2 / n);
-      hostile(e, e.x, y, a, fan ? 125 : 83, true);
+      hostile(e, e.x, y, a, fan ? 95 : 70, true);
     }
     emit('enemyFire', e.x, y);
   }
 
   function potAttack(e, mode, time) {
     if (mode === 0) {
-      const period = interval(.5);
-      e.charge = (time % period) / period;
-      if (time % period === 0) {
+      const period = interval(1);
+      if (canFire(tick + period - time % period)) e.charge = (time % period) / period;
+      if (time % period === 0 && canFire(tick)) {
         // Край носика на рисунке чайника — (3, 16) от левого верхнего угла.
         const x = e.x - 53, y = e.y - 25;
         const target = W / 2 + .44 * W * Math.sin(time * Math.PI / (4 * B));
-        hostile(e, x, y, Math.atan2(target - x, sim.GROUND - y), 145, true);
+        hostile(e, x, y, Math.atan2(target - x, sim.GROUND - y), 110, true);
         emit('enemyFire', x, y);
       }
-    } else if (mode === 1 && time % interval(4) === 0) {
+    } else if (mode === 1 && time % interval(8) === 0) {
       for (let i = 0; i < 3; i++) warn(e, spread(i, 3));
-    } else if (mode === 2 && time === 0) {
+    } else if (mode === 2 && time === 0 && canFire(tick)) {
       for (let i = 0; i < 3; i++) {
         const m = spawn('mini', e.x, e.y, tick);
         m.phase = i * Math.PI * 2 / 3;
         m.diveAt = tick + (2 + i) * B;
       }
     }
-    if (e.phase === 3 && time % interval(1) === 0) {
+    if (e.phase === 3 && time % interval(1) === 0 && canFire(tick)) {
       // Одна и та же дорожка остаётся открытой на несколько залпов подряд.
       if (e.lane == null || time % (4 * B) === 0) e.lane = clamp(h.x, 24, W - 24);
       for (let x = 9; x < W; x += 22) {
-        if (Math.abs(x - e.lane) > 22) hostile(e, x, 5, 0, 146);
+        if (Math.abs(x - e.lane) > 22) hostile(e, x, 5, 0, 105);
       }
       emit('enemyFire', e.lane, 5);
     }
+  }
+
+  function bossPhase(e) {
+    const phase = e.hp <= e.maxHp / 3 ? 3 : e.hp <= e.maxHp * 2 / 3 ? 2 : 1;
+    if (phase === e.phase) return;
+    e.phase = phase;
+    emit('bossPhase', e.x, e.y, { id: e.type, phase });
   }
 
   function boss(e, age) {
@@ -796,11 +928,6 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
       emit('bossEscaped', e.x, e.y, { id: e.type });
       return;
     }
-    const phase = e.hp <= e.maxHp / 3 ? 3 : e.hp <= e.maxHp * 2 / 3 ? 2 : 1;
-    if (phase !== e.phase) {
-      e.phase = phase;
-      emit('bossPhase', e.x, e.y, { id: e.type, phase });
-    }
     const t = age / BAR_T, cup = e.type === 'cup';
     const radius = Math.min(cup ? 92 : 78, W / 2 - (cup ? 36 : 57));
     const x = W / 2 + radius * Math.sin(t * Math.PI / 2);
@@ -814,6 +941,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
 
   function updateEnemies() {
     trimGroups();
+    reinforce();
     for (let i = 0; i < groups.length; i++) march(groups[i], groups[i - 1]);
     for (const e of enemies) {
       e.hurt = decay(e.hurt, DT * 8);
@@ -837,8 +965,12 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
         formation(entry, born);
         break;
       case 'leave':
+        // Учитываем последнюю зачистку до ухода уцелевших тарелок.
+        trimGroups();
+        rest();
         for (const e of enemies) if (!isBoss(e)) e.leaving = true;
-        arrivals.length = 0;
+        groups.length = arrivals.length = 0;
+        clearAt = tick;
         break;
       case 'projectors':
         if (born + entry.lives * BAR_T <= tick) break;
@@ -868,6 +1000,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
       }
       case 'boss': {
         const e = spawn(entry.id, W / 2, enemyY(.32), born);
+        e.minAge = (entry.id === 'cup' ? 5 : 9) * BAR_T;
         e.until = entry.until * BAR_T;
         e.phase = 1;
         sim.boss = e;
@@ -941,6 +1074,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     updateEnemies();
     if (tick >= END) return finish();
     moveHero(input);
+    aimAt(input.aim, true);
     updatePickups();
     const held = fireHeld;
     if (edgeTime !== undefined) controls(input, edgeTime);
@@ -950,7 +1084,9 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     contact();
     updateBolts();
     updateBeams();
+    if (sim.boss && alive(sim.boss)) bossPhase(sim.boss);
     prune(enemies, e => e.hp > 0 || e.dying);
+    if (locked && !alive(locked)) aimAt(input.aim, false);
     if (sim.status === 'play') {
       h.state = tick < hurtUntil ? 'hurt' : h.y < sim.GROUND || h.vy < 0 ? 'jump'
         : Math.abs(h.vx) > .1 ? 'run' : 'idle';
@@ -961,6 +1097,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     if (sim.status !== 'play' || !Number.isFinite(songT) || songT < sim.t - EPS) return;
     const goal = Math.min(END, Math.floor(songT * HZ + EPS));
     if (goal === tick) {
+      aimAt(input.aim, false);
       controls(input, songT);
       return;
     }
@@ -1051,14 +1188,16 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
         b.y0 = e.y;
       }
     }
+    aimAt(null, false);
   }
 
-  // После ухода эскадры или при старте с нового строя старый не возвращается.
+  // Строй входит заново, а возраст босса считаем с начала его фразы.
   let previous = null;
   while (cursor < SCRIPT.length && SCRIPT[cursor].bar * BAR_T < tick) {
     const entry = SCRIPT[cursor++];
     if (entry.type === 'formation') previous = entry;
     if (entry.type === 'leave') previous = null;
+    if (entry.type === 'boss' && tick < entry.until * BAR_T) script(entry, entry.bar * BAR_T);
   }
   const current = SCRIPT[cursor];
   if (previous && !(current?.bar * BAR_T === tick && ['formation', 'leave'].includes(current.type))) {
