@@ -5,7 +5,7 @@ const HZ = 120, DT = 1 / HZ, B = BEAT * HZ, BAR_T = BAR * HZ;
 const END = BARS * BAR_T, EPS = 1e-8, DEG = Math.PI / 180;
 export const PELLET_SPEED = 640, WARN_BEATS = 3;
 const AUTO_SLOPE = Math.tan(60 * DEG), MOUSE_LIMIT = 78 * DEG;
-const WARNING = WARN_BEATS * B;
+const WARNING = WARN_BEATS * B, FIRE_STEP = B / 2;
 const ROW = 17, ENTRY = 2 * B;
 const REINFORCEMENTS = [[3, 5.5], [6, 21], [31, 45], [57, 78]];
 const ENTRIES = ['left', 'right', 'arc', 'top'], HEIGHTS = [.20, .32, .26];
@@ -21,11 +21,27 @@ const alive = e => e.hp > 0 && !e.leaving;
 const isBoss = e => e.type === 'cup' || e.type === 'pot';
 const GRAVITY = 8 * 46 / sq(.62);
 const PARRY = Math.ceil(.14 * HZ);
+const TAP_RELOAD = .8 * BEAT, SHELL_SPREAD = 20 * DEG;
+const RULES = {
+  normal: {
+    hp: { cup: 110, pot: 260 }, slowBars: () => 9,
+    start: 0, kill: 2, reflect: 3, parry: 20, onBeat: 1,
+    step: B, reload: TAP_RELOAD, spread: 9 * DEG,
+    pump: age => age < .32 ? unit((age - .12) / .20) : 0,
+  },
+  hard: {
+    hp: { cup: 82, pot: 220 }, slowBars: width => width < 300 ? 5 : 7,
+    start: 20, kill: .6, reflect: 2, parry: 10, onBeat: 1,
+    step: FIRE_STEP, reload: FIRE_STEP * DT, spread: 10 * DEG,
+    pump: age => age < FIRE_STEP * DT ? unit((age - .08) / .12) : 0,
+  },
+};
+
 const TYPES = {
   // Ширина, высота, прочность, очки.
   saucer: [19, 11, 2, 100], gull: [17, 13, 2, 150],
   comet: [13, 13, 3, 200], projector: [31, 17, 18, 400],
-  mini: [15, 13, 4, 150], cup: [55, 38, 110, 5000], pot: [66, 46, 260, 15000],
+  mini: [15, 13, 4, 150], cup: [55, 38, null, 5000], pot: [66, 46, null, 15000],
 };
 
 function prune(list, keep) {
@@ -34,7 +50,8 @@ function prune(list, keep) {
   list.length = n;
 }
 
-export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar = 0 }) {
+export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar = 0, hard = false }) {
+  const rules = hard ? RULES.hard : RULES.normal;
   let tick = clamp(Math.round(startBar * BAR_T), 0, END);
   let cursor = 0, nextId = 1, rng = seed >>> 0;
   let lastHurt = tick, clearAt = tick, nextEntry = 0, doubleRow = false;
@@ -59,13 +76,13 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     runPhase: 0, aim: 0, recoil: 0, pump: 0, batT: -1, inv: 0, lives: 5,
     maxLives: 5, shield: 0, shells: 0, kind: hero,
   };
-  const star = { meter: 0, ready: false, active: false, k: 0, x: 0 };
+  const star = { meter: rules.start, ready: false, active: false, k: 0, x: 0 };
   const stats = {
     shots: 0, hits: 0, onBeat: 0, kills: 0, reflected: 0, parries: 0,
     damageTaken: 0, bossesKilled: [], accuracyOnBeat: 0,
   };
   const sim = {
-    t: 0, beat: 0, bar: 0, section: null, W, H, GROUND: H - 26, loop,
+    t: 0, beat: 0, bar: 0, section: null, W, H, GROUND: H - 26, loop, hard,
     hero: h, enemies, bolts, beams, waves, pellets, pickups, super: star,
     score: 0, combo: 0, mult: 1, bestCombo: 0, stats, boss: null, hint: null,
     target: null, pointer: null, status: 'play', resize, advanceTo,
@@ -109,7 +126,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     h.inv = 2;
     lastHurt = tick;
     // На первом круге после пули или столкновения даём освоиться без биты.
-    if (direct && !loop) slowUntil = tick + 9 * BAR_T;
+    if (direct && !loop) slowUntil = tick + rules.slowBars(W) * BAR_T;
     prune(bolts, b => b.own || dist2(h.x, h.y - 9, b) >= 70 * 70);
     hurtUntil = tick + .2 * HZ;
     stats.damageTaken++;
@@ -127,7 +144,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   }
 
   function canFire(at) {
-    // Три такта на передышку, ещё шесть — залпы раз в два такта, без новых колонн.
+    // В последние шесть тактов передышки разрешаем залпы раз в два такта.
     return at >= slowUntil || (at >= slowUntil - 6 * BAR_T && at % (2 * BAR_T) === 0);
   }
 
@@ -151,7 +168,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     stats.kills++;
     emit('kill', e.x, e.y, { enemy: e.type, score });
     combo(sim.combo + 1);
-    charge(2);
+    charge(rules.kill);
     if (e.type === 'projector') prune(beams, b => b.ownerId !== e.id || b.state !== 'warn');
     if (!isBoss(e)) return;
     e.dying = true;
@@ -263,7 +280,8 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   }
 
   function shoot(time, tap) {
-    if (time - lastShot < .8 * BEAT - EPS) {
+    const reload = tap ? TAP_RELOAD : rules.reload;
+    if (time - lastShot < reload - EPS) {
       if (tap) emit('dry');
       return;
     }
@@ -273,19 +291,22 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     h.recoil = 1;
     h.pump = 0;
     const hot = tap && Math.abs(time - Math.round(time / BEAT) * BEAT) <= timing + EPS;
-    const shells = h.shells > 0, count = shells ? 13 : 7, spread = (shells ? 20 : 9) * DEG;
+    const shells = h.shells > 0, count = shells ? 13 : 7, spread = shells ? SHELL_SPREAD : rules.spread;
     const x = h.x, y = h.y - 12;
-    // Дальность от точки прицеливания. У летящей дроби она сохраняется при повороте.
-    const shot = { hit: false, aim: h.aim, range: Math.max(230, sim.GROUND - 40) };
+    // Сторона ствола нужна только для рисунка. Дальность сохраняем при повороте экрана.
+    const shot = { hit: false, aim: h.aim, face: h.face, range: Math.max(230, sim.GROUND - 40) };
     for (let i = 0; i < count; i++) {
-      const a = h.aim + spread * (2 * i / (count - 1) - 1);
+      // Сохраняем порядок вычислений обеих версий. У вертикального веера пары строго симметричны.
+      const a = hard ? spread * (2 * i - count + 1) / (count - 1)
+        : h.aim + spread * (2 * i / (count - 1) - 1);
       pellets.push({ x, y, vx: PELLET_SPEED * Math.sin(a), vy: -PELLET_SPEED * Math.cos(a),
         life: shot.range / PELLET_SPEED, hot, shot });
     }
     stats.shots++;
     if (hot) stats.onBeat++;
     stats.accuracyOnBeat = stats.onBeat / stats.shots;
-    emit('shot', x + Math.sin(h.aim) * 9, y - Math.cos(h.aim) * 9, { onBeat: hot, shells });
+    if (hard) emit('shot', x, y, { onBeat: hot, shells, face: shot.face });
+    else emit('shot', x + Math.sin(h.aim) * 9, y - Math.cos(h.aim) * 9, { onBeat: hot, shells });
     doneHint('fire');
   }
 
@@ -331,7 +352,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     }
     const age = sim.t - lastShot;
     h.recoil = unit(1 - age / .14);
-    h.pump = age < .32 ? unit((age - .12) / .20) : 0;
+    h.pump = rules.pump(age);
     if (pumping && age >= .14) {
       pumping = false;
       emit('pump');
@@ -366,7 +387,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
           stats.hits++;
           if (p.hot) {
             combo(sim.combo + 1);
-            charge(1);
+            charge(rules.onBeat);
           }
         }
         damage(first, (p.hot ? 2 : 1) * (.5 + .5 * p.life * PELLET_SPEED / p.shot.range), p.hot);
@@ -400,7 +421,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     sim.score += 50 * sim.mult;
     stats.reflected++;
     combo(sim.combo + 1);
-    charge(3);
+    charge(rules.reflect);
     emit('reflect', b.x, b.y);
   }
 
@@ -470,7 +491,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     stats.parries++;
     sim.score += 500 * sim.mult;
     combo(sim.combo + 1);
-    charge(20);
+    charge(rules.parry);
     emit('parry', b.x, h.y - 9);
     for (const e of enemies) {
       if (e.id === b.ownerId) damage(e, 22, true);
@@ -542,7 +563,8 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
   }
 
   function spawn(type, x, y, born) {
-    const [w, height, hp] = TYPES[type];
+    const [w, height, baseHp] = TYPES[type];
+    const hp = baseHp ?? rules.hp[type];
     const e = { id: nextId++, type, x, y, vx: 0, vy: 0, hp: hp * hpScale,
       maxHp: hp * hpScale, hurt: 0, phase: 0, charge: 0, angle: 0,
       leaving: false, w, h: height, born };
@@ -1074,11 +1096,11 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     updateEnemies();
     if (tick >= END) return finish();
     moveHero(input);
-    aimAt(input.aim, true);
+    if (!hard) aimAt(input.aim, true);
     updatePickups();
     const held = fireHeld;
     if (edgeTime !== undefined) controls(input, edgeTime);
-    if (held && fireHeld && tick % B === 0) shoot(sim.t, false);
+    if (held && fireHeld && tick % rules.step === 0) shoot(sim.t, false);
     updateSuper();
     updatePellets();
     contact();
@@ -1097,7 +1119,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
     if (sim.status !== 'play' || !Number.isFinite(songT) || songT < sim.t - EPS) return;
     const goal = Math.min(END, Math.floor(songT * HZ + EPS));
     if (goal === tick) {
-      aimAt(input.aim, false);
+      if (!hard) aimAt(input.aim, false);
       controls(input, songT);
       return;
     }
@@ -1188,7 +1210,7 @@ export function createSim({ W, H, seed = 1, hero = 'speed', loop = 0, startBar =
         b.y0 = e.y;
       }
     }
-    aimAt(null, false);
+    if (!hard) aimAt(null, false);
   }
 
   // Строй входит заново, а возраст босса считаем с начала его фразы.

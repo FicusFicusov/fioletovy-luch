@@ -1,3 +1,78 @@
+// В WebKit держим все рабочие холсты в памяти без обмена с GPU между ними.
+export function context2d(canvas, options = {}) {
+  if (/Apple/.test(globalThis.navigator?.vendor)) options = { ...options, willReadFrequently: true };
+  return canvas.getContext('2d', options);
+}
+
+// Последняя ступень требует целого масштаба после деления на два.
+const maxLevel = scale => scale % 2 === 0 ? 2 : 1;
+
+export function createQuality() {
+  const times = new Float64Array(120);
+  let level = 0, baseline = 0, locked = false;
+  let last = null, warmup = 60, count = 0, slow = 0;
+
+  function pause() {
+    last = null;
+  }
+
+  function start() {
+    pause();
+    warmup = 60;
+    count = slow = 0;
+    // В новую партию переносим только проверенную ступень.
+    if (baseline) level--;
+    baseline = 0;
+  }
+
+  function frame(now, playing, baseScale) {
+    if (!playing) {
+      pause();
+      return 0;
+    }
+    const limit = maxLevel(baseScale);
+    if (level > limit) {
+      level = limit;
+      baseline = count = slow = 0;
+    }
+    if (locked) return level;
+    const dt = last === null ? 0 : now - last;
+    last = now;
+    if (warmup) {
+      warmup--;
+      return level;
+    }
+    if (level === limit && !baseline) {
+      count = slow = 0;
+      return level;
+    }
+    if (dt <= 0 || dt > 250) return level;
+    times[count++] = dt;
+    if (count < times.length) return level;
+    count = 0;
+    times.sort();
+    const mid = times.length / 2;
+    const median = (times[mid - 1] + times[mid]) / 2;
+
+    // Первое окно после переключения проверяет, есть ли выигрыш.
+    if (baseline && median > baseline * .9) {
+      locked = true;
+      baseline = 0;
+      level--;
+      return level;
+    }
+    baseline = 0;
+    slow = median > 21 ? slow + 1 : 0;
+    if (slow === 2) {
+      slow = 0;
+      baseline = median;
+      level++;
+    }
+    return level;
+  }
+  return { start, pause, frame };
+}
+
 // Холсты загружаются верхней строкой вперёд. Переворачиваем Y только при выводе.
 const VERTEX = `
 attribute vec2 position;
@@ -32,7 +107,8 @@ void main() {
 const COMPOSITE = PRECISION + `
 uniform sampler2D scene, glow, smallBlur, largeBlur;
 uniform vec2 size, screen, shake, origin;
-uniform float scale, bloom, split, flash, gray, wave;
+uniform float scale, scanline, bloom, split, flash, gray, wave;
+uniform bool blurEnabled;
 void main() {
   vec2 d = vec2(gl_FragCoord.x, screen.y - gl_FragCoord.y);
   vec2 p = floor(d / scale) + .5 - shake;
@@ -50,9 +126,14 @@ void main() {
     c.r = texture2D(scene, st + dx).r;
     c.b = texture2D(scene, st - dx).b;
   }
-  c += .55 * texture2D(glow, st).rgb;
-  c += bloom * (.75 * texture2D(smallBlur, st).rgb + .6 * texture2D(largeBlur, st).rgb);
-  if (scale >= 3. && mod(d.y, scale) >= scale - 1.) c *= .92;
+  vec3 light = texture2D(glow, st).rgb;
+  if (blurEnabled) {
+    c += .55 * light;
+    c += bloom * (.75 * texture2D(smallBlur, st).rgb + .6 * texture2D(largeBlur, st).rgb);
+  } else {
+    c += (.55 + .45 * bloom) * light;
+  }
+  if (scale >= 3. && mod(d.y, scale) >= scale - 1.) c *= scanline;
   vec2 edge = 2. * d / screen - 1.;
   float vignette = .5 * dot(edge, edge);
   c = mix(c, vec3(.086, .039, .227), .12 * vignette * vignette);
@@ -87,7 +168,7 @@ function program(gl, fragment, names) {
 function pipeline(gl) {
   const blur = program(gl, BLUR, 'src stepUV');
   const mix = program(gl, COMPOSITE,
-    'scene glow smallBlur largeBlur size screen shake origin scale bloom split flash gray wave');
+    'scene glow smallBlur largeBlur size screen shake origin scale scanline bloom blurEnabled split flash gray wave');
   const u = mix.uniforms;
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -153,28 +234,33 @@ function pipeline(gl) {
     if (source) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
   }
   function draw(gfx, fx) {
-    const { W, H, scale, ctx, glow: light } = gfx;
+    const { W, H, outputScale, ctx, glow: light } = gfx;
     bind(1, glow, light.canvas);
     bind(0, scene, ctx.canvas);
-    gl.useProgram(blur.p);
-    pass(glow, temp, 1 / W, 0);
-    pass(temp.tex, small, 0, 1 / H);
-    pass(small.tex, half, 3 / W, 0);
-    pass(half.tex, large, 0, 3 / H);
+    const blurEnabled = gfx.quality === 0;
+    if (blurEnabled) {
+      gl.useProgram(blur.p);
+      pass(glow, temp, 1 / W, 0);
+      pass(temp.tex, small, 0, 1 / H);
+      pass(small.tex, half, 3 / W, 0);
+      pass(half.tex, large, 0, 3 / H);
+      bind(0, scene);
+    }
 
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, w, h);
     gl.useProgram(mix.p);
-    bind(0, scene);
     bind(2, small.tex);
     bind(3, large.tex);
     gl.uniform2f(u.size, W, H);
     gl.uniform2f(u.screen, w, h);
-    gl.uniform1f(u.scale, scale);
+    gl.uniform1f(u.scale, outputScale);
+    gl.uniform1f(u.scanline, outputScale < gfx.scale ? .96 : .92);
     gl.uniform2f(u.shake, Math.round(fx.shake?.x || 0), Math.round(fx.shake?.y || 0));
     gl.uniform2f(u.origin, fx.waveX ?? W / 2, fx.waveY ?? H / 2);
     gl.uniform1f(u.bloom, fx.bloom ?? 1);
+    gl.uniform1i(u.blurEnabled, blurEnabled ? 1 : 0);
     gl.uniform1f(u.split, fx.aberration || 0);
     gl.uniform1f(u.flash, Math.min(.35, fx.flash || 0));
     gl.uniform1f(u.gray, fx.gray || 0);
@@ -185,7 +271,7 @@ function pipeline(gl) {
 }
 
 function layer() {
-  return document.createElement('canvas').getContext('2d', { alpha: false });
+  return context2d(document.createElement('canvas'), { alpha: false });
 }
 
 function black(ctx) {
@@ -194,7 +280,7 @@ function black(ctx) {
 }
 
 function present2d(out, gfx, fx) {
-  const { W, H, scale, ctx, glow } = gfx;
+  const { W, H, outputScale: scale, ctx, glow } = gfx;
   const dx = Math.round(fx.shake?.x || 0) * scale;
   const dy = Math.round(fx.shake?.y || 0) * scale;
   const w = W * scale, h = H * scale;
@@ -226,10 +312,13 @@ function present2d(out, gfx, fx) {
   out.globalAlpha = 1;
 }
 
-export function createGfx(canvas) {
+export function createGfx(canvas, touch = globalThis.matchMedia?.('(pointer: coarse)')) {
   const ctx = layer(), glow = layer();
-  const gfx = { W: 0, H: 0, scale: 1, ctx, glow, resize, begin, present, webgl: false };
-  let gl, gpu, out;
+  const gfx = {
+    W: 0, H: 0, scale: 1, baseScale: 1, outputScale: 1, quality: 0,
+    ctx, glow, resize, setQuality, begin, present, webgl: false
+  };
+  let gl, gpu, out, w, h;
   try {
     gl = canvas.getContext('webgl', {
       alpha: false, antialias: false, depth: false, stencil: false
@@ -240,13 +329,13 @@ export function createGfx(canvas) {
   function fallback() {
     gpu = null;
     gfx.webgl = false;
-    if (!out) out = gl ? layer() : canvas.getContext('2d', { alpha: false });
+    if (!out) out = (gl ? document.createElement('canvas') : canvas).getContext('2d', { alpha: false });
     if (!gl) return;
     const c = out.canvas;
     c.width = canvas.width;
     c.height = canvas.height;
     Object.assign(c.style, {
-      position: 'absolute', pointerEvents: 'none',
+      position: 'absolute', pointerEvents: 'none', imageRendering: 'pixelated',
       left: canvas.offsetLeft + 'px', top: canvas.offsetTop + 'px',
       width: canvas.offsetWidth + 'px', height: canvas.offsetHeight + 'px'
     });
@@ -263,15 +352,26 @@ export function createGfx(canvas) {
     } catch { fallback(); }
   }
 
+  function setQuality(level) {
+    gfx.quality = Math.min(level, maxLevel(gfx.baseScale));
+    gfx.outputScale = gfx.quality === 2 ? gfx.baseScale / 2 : gfx.baseScale;
+    const div = gfx.scale / gfx.outputScale;
+    const width = Math.round(w / div), height = Math.round(h / div);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    if (out && gl) fallback();
+  }
+
   function resize(devW, devH) {
     const dpr = Math.min(3, globalThis.devicePixelRatio || 1);
-    const w = Math.max(1, Math.round(devW ?? canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.round(devH ?? canvas.clientHeight * dpr));
+    w = Math.max(1, Math.round(devW ?? canvas.clientWidth * dpr));
+    h = Math.max(1, Math.round(devH ?? canvas.clientHeight * dpr));
     const scale = Math.max(1, Math.floor(Math.min(w / 190, h / 250)));
     const W = Math.ceil(w / scale), H = Math.ceil(h / scale);
-    if (canvas.width !== w) canvas.width = w;
-    if (canvas.height !== h) canvas.height = h;
+    // Координаты поля и отступы всегда считаем в исходном масштабе.
     gfx.scale = scale;
+    gfx.baseScale = touch?.matches && scale >= 6 && scale % 2 === 0 ? scale / 2 : scale;
+    setQuality(gfx.quality);
     if (gfx.W !== W || gfx.H !== H) {
       gfx.W = W;
       gfx.H = H;
@@ -284,7 +384,6 @@ export function createGfx(canvas) {
         try { gpu.resize(W, H); } catch { fallback(); }
       }
     }
-    if (out && gl) fallback();
   }
 
   function begin() {

@@ -1,25 +1,93 @@
 import { TRACK } from './song.js';
+import { context2d } from './gfx.js';
+import { drawText, textWidth } from './font.js';
+
+// Отдельно от камеры: строка шире игрового поля на узких экранах.
+export function withFps(tick, canvas, gfx) {
+  const line = document.createElement('canvas');
+  const ctx = context2d(line);
+  line.height = 11;
+  line.hidden = true;
+  Object.assign(line.style, {
+    position: 'absolute', left: 'calc(var(--left) + 3px)', bottom: '3px', zIndex: 1,
+    height: 'min(22px, 4vw)', maxWidth: 'calc(100% - var(--left) - var(--right) - 6px)',
+    imageRendering: 'pixelated', background: 'var(--ink)', pointerEvents: 'none'
+  });
+  canvas.after(line);
+
+  let since = null, frames = 0, work = 0;
+  document.addEventListener('visibilitychange', () => { since = null; });
+  return now => {
+    const start = performance.now();
+    tick(now);
+    const elapsed = performance.now() - start;
+    if (since === null) {
+      since = now;
+      frames = work = 0;
+      return;
+    }
+    frames++;
+    work += elapsed;
+    if (now - since < 500) return;
+    const interval = (now - since) / frames;
+    const text = `${Math.round(1000 / interval)} к/с · ${interval.toFixed(1)} мс · работа ${(work / frames).toFixed(1)} мс` +
+      ` · ${canvas.width}×${canvas.height} · ст. ${gfx.quality}`;
+    line.width = textWidth(text) + 4;
+    drawText(ctx, text, 2, 2);
+    line.hidden = false;
+    since = now;
+    frames = work = 0;
+  };
+}
 
 export function formatScore(value) {
   return String(Math.floor(value)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u2009');
 }
 
+function radioGroup(group, key, choose) {
+  const selector = '[data-' + key + ']';
+  const buttons = [...group.querySelectorAll(selector)];
+  let selected = 0;
+  group.addEventListener('click', event => {
+    const option = event.target.closest(selector);
+    if (option) choose(option.dataset[key], event);
+  });
+  function set(value) {
+    buttons.forEach((button, index) => {
+      const active = button.dataset[key] === value;
+      button.setAttribute('aria-checked', String(active));
+      button.tabIndex = active ? 0 : -1;
+      if (active) selected = index;
+    });
+    return buttons[selected];
+  }
+  function step(delta, focus = true) {
+    const next = buttons[(selected + delta + buttons.length) % buttons.length];
+    choose(next.dataset[key]);
+    if (focus) next.focus({ preventScroll: true });
+  }
+  return { buttons, set, step };
+}
+
 export function createUI(art, actions) {
   const el = id => document.getElementById(id);
   const picker = el('heroes');
-  const choices = [...picker.querySelectorAll('[data-hero]')];
-  const portraits = choices.map(button => button.querySelector('canvas').getContext('2d'));
+  let swipe = null, suppressUntil = 0;
+  const heroes = radioGroup(picker, 'hero', (kind, event) => {
+    if (!event?.detail || performance.now() >= suppressUntil) actions.hero(kind);
+  });
+  const modes = radioGroup(el('mode'), 'mode', actions.mode);
+  const portraits = heroes.buttons.map(button => context2d(button.querySelector('canvas')));
   const star = el('star'), play = el('play'), score = el('score'), result = el('result');
   const count = el('count'), superButton = el('super');
   const fireButton = el('deck').querySelector('[data-action="fire"]');
-  let selected = 0, swipe = null, suppressUntil = 0;
   let titleStart = null, lastBob = -1, lastProgress = -1;
   let unlockTime = 0, finalScore = 0, scoreStart = 0, toastTimer;
 
   // Если вырез или панели браузера оставили меньше места, чем нужно двум колонкам.
   new ResizeObserver(([{ contentRect: { width, height } }]) => {
     if (!width || !height) return;
-    result.style.setProperty('--result-fit', Math.min(1, width / 616, height / 275));
+    result.style.setProperty('--result-fit', Math.min(1, width / 616, height / 321));
   }).observe(result);
 
   // Обе ссылки на песню берём из той же таблицы, что и остальные площадки.
@@ -55,25 +123,9 @@ export function createUI(art, actions) {
   }, true);
 
   function setHero(kind) {
-    choices.forEach((button, index) => {
-      const active = button.dataset.hero === kind;
-      button.setAttribute('aria-checked', String(active));
-      button.tabIndex = active ? 0 : -1;
-      if (active) selected = index;
-    });
-    el('perk').textContent = choices[selected].getAttribute('aria-label');
+    el('perk').textContent = heroes.set(kind).getAttribute('aria-label');
   }
 
-  function step(delta, focus = true) {
-    const next = choices[(selected + delta + choices.length) % choices.length];
-    actions.hero(next.dataset.hero);
-    if (focus) next.focus({ preventScroll: true });
-  }
-
-  picker.addEventListener('click', event => {
-    const option = event.target.closest('[data-hero]');
-    if (option && (!event.detail || performance.now() >= suppressUntil)) actions.hero(option.dataset.hero);
-  });
   picker.addEventListener('pointerdown', event => {
     if (event.isPrimary) {
       suppressUntil = 0;
@@ -87,7 +139,7 @@ export function createUI(art, actions) {
     swipe = null;
     if (Math.abs(dx) > Math.max(28, Math.abs(dy))) {
       suppressUntil = performance.now() + 400;
-      step(dx < 0 ? 1 : -1, false);
+      heroes.step(dx < 0 ? 1 : -1, false);
     }
   });
 
@@ -149,7 +201,7 @@ export function createUI(art, actions) {
     lastBob = bob;
     portraits.forEach((ctx, index) => {
       ctx.clearRect(0, 0, 36, 38);
-      art.hero(ctx, null, choices[index].dataset.hero, {
+      art.hero(ctx, null, heroes.buttons[index].dataset.hero, {
         x: 18, y: 35, face: 1, state: 'idle', runPhase: 0, aim: .65,
         recoil: 0, pump: 0, batT: -1, beat, blink: false, shield: 0, t: time,
       });
@@ -159,8 +211,10 @@ export function createUI(art, actions) {
   function showResult(sim, record) {
     const won = sim.status === 'won', saved = sim.stats.bossesKilled.includes('pot');
     el('outcome').textContent = !won ? 'ПИТЕР ЕЩЁ СТОИТ' : saved ? 'ПИТЕР СПАСЁН' : 'РАССВЕТ';
-    el('subtitle').textContent = !won ? 'Тарелки пока сильнее'
+    const subtitle = !won ? 'Тарелки пока сильнее'
       : saved ? 'Сервиз разбит. На счастье' : 'Чайник улетел остывать';
+    el('subtitle').textContent = (sim.hard ? 'Сложная. ' : '') + subtitle;
+    el('subtitle').classList.toggle('hard', sim.hard);
     el('record').hidden = !record;
     el('repeat').textContent = won ? 'НА БИС' : 'ПОВТОРИТЬ';
     el('restart').hidden = !won;
@@ -194,9 +248,11 @@ export function createUI(art, actions) {
   }
 
   return {
-    show, progress, loaded, options, setHero, step, drawTitle, showResult, drawResult, countdown, toast,
-    best(value) {
-      el('best').hidden = value === 0;
+    show, progress, loaded, options, setHero, drawTitle, showResult, drawResult, countdown, toast,
+    step: heroes.step, setMode: modes.set, stepMode: modes.step,
+    best(value, hasRecord) {
+      el('best').hidden = !hasRecord;
+      el('best').style.visibility = value ? '' : 'hidden';
       el('best').textContent = 'Рекорд ' + formatScore(value);
     },
     firePulse(on) { fireButton.classList.toggle('on-beat', on); },

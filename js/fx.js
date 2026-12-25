@@ -1,4 +1,4 @@
-import { PAL } from './art.js';
+import { PAL, gunOffset, muzzleOffsetY } from './art.js';
 import { drawText, textWidth } from './font.js';
 import { BEAT } from './song.js';
 
@@ -138,7 +138,9 @@ export function createParticles(art) {
     const x = e.x ?? h.x, y = e.y ?? h.y - 12;
     switch (e.type) {
       case 'shot': {
-        const mx = h.x + 16 * Math.sin(h.aim), my = h.y - 13 - 16 * Math.cos(h.aim);
+        // У вертикального ствола поднимаем вспышку, чтобы не закрывать глаза.
+        const mx = sim.hard ? x + gunOffset(0, e.face) : h.x + 16 * Math.sin(h.aim);
+        const my = sim.hard ? y + muzzleOffsetY(h, sim.beat) - 6 : h.y - 13 - 16 * Math.cos(h.aim);
         const colors = e.onBeat ? VIOLET : GOLD;
         if (e.onBeat && beatCooldown <= 1e-8) {
           label(h.x, h.y - 44);

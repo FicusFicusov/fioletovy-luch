@@ -74,6 +74,10 @@
           </button>
         </div>
         <p id="perk" aria-live="polite">Быстрые ноги</p>
+        <div id="mode" role="radiogroup" aria-label="Сложность">
+          <button type="button" role="radio" data-mode="normal" aria-checked="true">ОБЫЧНАЯ<br>целится сам</button>
+          <button type="button" role="radio" data-mode="hard" aria-checked="false" tabindex="-1">СЛОЖНАЯ<br>только вверх</button>
+        </div>
         <button type="button" id="play" class="btn primary" disabled>ГРУЗИМ ПЕСНЮ 0 %</button>
         <p id="keys">← → бежать · пробел прыжок<br>X дробовик · C бита</p>
         <p id="best" hidden></p>
@@ -95,6 +99,10 @@
             </svg>
           </button>
         </div>
+        <a class="author" href="https://github.com/FicusFicusov" target="_blank" rel="noopener" aria-label="Сделал FicusFicusov, страница на GitHub">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path class="leaf" d="M7 5h2v6H7zM2 4h3v1h1v1h1v2H5V7H3V6H2zM14 2h-3v1h-1v1H9v2h2V5h2V4h1zM6 0h2v1h1v3H7V3H6z"/><path class="pot" d="M4 10h8v2h-1v3h-1v1H6v-1H5v-3H4z"/></svg>
+          <span>Сделал <b>FicusFicusov</b></span>
+        </a>
       </footer>
     </section>
 
@@ -158,7 +166,7 @@
             <button type="button" class="btn" id="checkpoint" hidden>С ЭТОГО МЕСТА</button>
             <button type="button" class="btn" id="share">ПОДЕЛИТЬСЯ</button>
           </div>
-          <button type="button" class="link" id="change">Сменить героя</button>
+          <button type="button" class="link" id="change">Герой и сложность</button>
         </div>
         <div class="track">
           <div class="release">
@@ -171,6 +179,10 @@
           <h3>Слушать песню целиком</h3>
           <div id="platforms"></div>
         </div>
+        <a class="author" href="https://github.com/FicusFicusov" target="_blank" rel="noopener" aria-label="Сделал FicusFicusov, страница на GitHub">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path class="leaf" d="M7 5h2v6H7zM2 4h3v1h1v1h1v2H5V7H3V6H2zM14 2h-3v1h-1v1H9v2h2V5h2V4h1zM6 0h2v1h1v3H7V3H6z"/><path class="pot" d="M4 10h8v2h-1v3h-1v1H6v-1H5v-3H4z"/></svg>
+          <span>Сделал <b>FicusFicusov</b></span>
+        </a>
       </div>
     </section>
     <div id="toast" role="status" hidden></div>

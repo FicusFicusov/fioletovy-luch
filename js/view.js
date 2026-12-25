@@ -1,9 +1,10 @@
-import { PAL, buildArt, gunOffset, heroBob } from './art.js';
+import { PAL, buildArt, gunOffset, muzzleOffsetY } from './art.js';
 import { PELLET_SPEED, WARN_BEATS } from './sim.js';
 import { buildScene } from './scenes.js';
 import { drawText, textWidth, wrapText } from './font.js';
 import { BEAT, BAR, BARS, SECTIONS, sectionAt } from './song.js';
 import { createParticles, pixelEllipse } from './fx.js';
+import { context2d } from './gfx.js';
 
 const round = Math.round;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -19,7 +20,7 @@ function buffer(w, h) {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = context2d(canvas, { alpha: false });
   ctx.imageSmoothingEnabled = false;
   return ctx;
 }
@@ -662,19 +663,22 @@ export function createView(gfx) {
     }
     art.hero(ctx, glow, h.kind || kind, {
       x, y, face: h.face, state: h.state, runPhase: h.runPhase,
-      aim: h.aim, recoil: h.recoil, pump: h.pump, batT: h.batT,
+      hard: sim.hard, aim: h.aim, recoil: h.recoil, pump: h.pump, batT: h.batT,
       beat, blink: !reduced && h.inv > 0 && Math.floor(h.inv * 12) % 2 === 1,
       shield: h.shield, t
     });
-    const bob = heroBob(h.state, h.runPhase, beat);
+    let shot, dx, dy;
     for (const p of sim.pellets) {
-      // За первые 60 пикселей сводим ствол и траекторию. Угол берём на момент выстрела.
-      const d = p.shot.range - p.life * PELLET_SPEED;
-      const k = unit(1 - d / 60), a = p.shot.aim;
-      const dx = k * (gunOffset(a) + 9 * Math.sin(a));
-      const dy = k * (1 + bob - 9 * Math.cos(a));
+      // Считаем срез ствола один раз на веер. Угол и сторону берём в момент выстрела.
+      if (shot !== p.shot) {
+        shot = p.shot;
+        dx = gunOffset(shot.aim, sim.hard ? shot.face : 0) + 9 * Math.sin(shot.aim);
+        dy = muzzleOffsetY(h, beat, shot.aim);
+      }
+      const d = shot.range - p.life * PELLET_SPEED;
+      const k = unit(1 - d / 60);
       const size = p.hot ? 3 : 2;
-      const px = round(p.x + dx) - 1, py = round(p.y + dy) - size;
+      const px = round(p.x + k * dx) - 1, py = round(p.y + k * dy) - size;
       ctx.fillStyle = PAL.paper;
       ctx.fillRect(px, py, size, 1);
       ctx.fillStyle = p.hot ? PAL.lilac : PAL.goldL;
@@ -762,7 +766,7 @@ export function createView(gfx) {
     particles.draw(ctx, glow, reducedFx, showHud);
     if (wet) rain(ctx, frame, true);
     camera(now, reducedFx, sim?.super.active, dead ? unit(tail / .8) : 0);
-    if (!paused && sim?.status === 'play') sight(sim, reducedFx);
+    if (!paused && sim?.status === 'play' && !sim.hard) sight(sim, reducedFx);
     if (sim && showHud) {
       if (combo !== sim.combo) {
         comboBeat = sim.beat;

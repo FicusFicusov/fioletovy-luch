@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSim } from '../js/sim.js';
-import { createInput, hints } from '../js/input.js';
-import { textWidth, wrapText } from '../js/font.js';
+import { createInput, hints, hardHints } from '../js/input.js';
+import { textWidth } from '../js/font.js';
 import { GLYPHS } from '../js/glyphs.js';
 import { PAL, gunOffset } from '../js/art.js';
 import { createView } from '../js/view.js';
+import { context2d, createGfx, createQuality } from '../js/gfx.js';
 import { BAR, BEAT, DURATION, SECTIONS, sectionAt } from '../js/song.js';
 
 const DT = 1 / 120;
@@ -55,7 +56,7 @@ function give(s, kind) {
   s.advanceTo(s.t + DT);
 }
 
-test('Мышь включается кликом или длинным движением. Клавиши, пульт и геймпад возвращают авто', t => {
+function controls(t, actions = {}) {
   function surface() {
     return { addEventListener(type, fn) { this[type] = fn; } };
   }
@@ -69,16 +70,21 @@ test('Мышь включается кликом или длинным движ�
     if (nav) Object.defineProperty(globalThis, 'navigator', nav);
     else delete globalThis.navigator;
   });
-  let state = 'title';
-  const input = createInput(canvas, deck, { state: () => state });
+  const game = { state: 'title' };
+  const input = createInput(canvas, deck, { state: () => game.state, ...actions });
   input.resize({ left: 10, top: 12 }, .5);
   const event = { target: canvas, clientX: 80, clientY: 52, buttons: 0, button: 0, preventDefault() {} };
+  return { game, input, event, buttons, canvas, deck };
+}
+
+test('Мышь включается кликом или длинным движением. Клавиши, пульт и геймпад возвращают авто', t => {
+  const { game, input, event, buttons, canvas, deck } = controls(t);
   const move = (x, t) => {
     window.mousemove({ ...event, clientX: x, timeStamp: t });
     return input.read().aim;
   };
   canvas.mousedown(event);
-  state = 'play';
+  game.state = 'play';
   assert.equal(input.read().aim, null);
   assert.equal(move(80, 0), null);
   assert.equal(move(82, 5), null);
@@ -122,38 +128,158 @@ test('Мышь включается кликом или длинным движ�
   assert.equal(move(120, 2200), null);
 });
 
-test('Подсказка об огне помещается на 1280×640, все буквы есть в шрифте', () => {
-  const text = hints.keyboard.fire.replace('или ', 'или\u00a0');
-  const W = 1280 / Math.floor(640 / 250);
-  const lines = wrapText(text, W - 34);
-  assert.equal(lines.length, 1);
-  assert.ok(textWidth(lines[0]) + 10 <= W - 24);
-  for (const ch of lines[0]) assert.ok(GLYPHS[ch], ch);
+test('Сложная. Левая кнопка стреляет, правая бьёт. Движение мыши не меняет нажатий', t => {
+  const { game, input, event, buttons, canvas, deck } = controls(t);
+  function check(fire, bat) {
+    const expected = { move: 0, jump: false, fire, bat, super: false };
+    const read = () => {
+      const { aim, ...controls } = input.read();
+      return controls;
+    };
+    assert.deepEqual(read(), expected);
+    for (const x of [10, 220, 30]) {
+      window.mousemove({ ...event, clientX: x, clientY: 80, buttons: +fire + 2 * bat });
+      assert.deepEqual(read(), expected);
+    }
+  }
+  canvas.mousedown(event);
+  game.state = 'play';
+  check(false, false);
+  canvas.mousedown({ ...event, button: 1 });
+  check(false, false);
+  canvas.mousedown(event);
+  check(true, false);
+  const s = make({ hard: true });
+  s.advanceTo(0, input.read());
+  until(s, BEAT, input.read());
+  assert.equal(s.stats.shots, 3);
+  canvas.mousedown({ ...event, button: 2 });
+  check(true, true);
+  s.advanceTo(s.t, input.read());
+  assert.equal(events(s, 'batSwing').length, 1);
+  window.mouseup({ target: deck, buttons: 2 });
+  check(false, true);
+  window.mouseup({ target: deck, buttons: 0 });
+  check(false, false);
+  for (const button of [0, 2]) {
+    canvas.mousedown({ ...event, button });
+    window.mouseup({ buttons: 0 });
+    assert.ok(input.read()[button ? 'bat' : 'fire']);
+    check(false, false);
+  }
+  canvas.mousedown(event);
+  window.blur();
+  check(false, false);
+  for (const code of ['KeyX', 'KeyJ']) {
+    window.keydown({ ...event, code });
+    check(true, false);
+    window.keyup({ code });
+    check(false, false);
+  }
+  const fire = { dataset: { action: 'fire' }, classList: { add() {}, remove() {} } };
+  deck.pointerdown({ ...event, pointerId: 1, target: { closest: () => fire } });
+  check(true, false);
+  window.pointerup({ pointerId: 1 });
+  check(false, false);
+  for (const i of [2, 7]) {
+    buttons[i] = { pressed: true };
+    check(true, false);
+    buttons[i].pressed = false;
+    check(false, false);
+  }
 });
 
-test('Удержание стреляет обычной дробью по долям, повторное нажатие ждёт перезарядки', () => {
-  const s = make();
-  const held = { fire: true };
-  s.advanceTo(0, held);
-  assert.equal(s.pellets.length, 7);
-  near(Math.atan2(s.pellets[0].vx, -s.pellets[0].vy), -9 * Math.PI / 180);
-  assert.ok(s.pellets.every(p => Math.abs(Math.hypot(p.vx, p.vy) - 640) < 1e-6));
-  until(s, 3 * BEAT, held);
-  const list = s.drainEvents();
-  assert.deepEqual(list.filter(e => e.type === 'shot').map(e => e.onBeat), [true, false, false, false]);
-  assert.equal(list.filter(e => e.type === 'pump').length, 3);
-  assert.equal(s.stats.accuracyOnBeat, .25);
-  s.advanceTo(s.t + .03);
-  s.advanceTo(s.t + .05, held);
-  assert.equal(events(s, 'dry').length, 1);
-  until(s, 3 * BEAT + .3);
-  s.advanceTo(3.8 * BEAT, held);
-  assert.equal(events(s, 'shot').length, 1);
-  until(s, 2.2);
-  assert.equal(s.pellets.length, 0);
-  assert.equal(s.combo, 0);
-  assert.equal(s.super.meter, 0);
+test('На заставке стрелки меняют героя и сложность, Enter и пробел начинают партию', t => {
+  const calls = [];
+  controls(t, {
+    step: delta => calls.push(['hero', delta]),
+    stepMode: (delta, focus) => calls.push(['mode', delta, focus]),
+    play: () => calls.push('play'),
+  });
+  function press(code, dataset, repeat = false) {
+    const target = { closest: () => dataset && { dataset } };
+    window.keydown({ target, code, repeat, preventDefault() {} });
+  }
+  const mode = { mode: 'normal' }, hero = { hero: 'reach' };
+  press('ArrowLeft');
+  press('ArrowRight', hero);
+  press('ArrowUp', hero);
+  press('ArrowDown');
+  press('ArrowLeft', mode);
+  press('ArrowRight', mode);
+  press('ArrowDown', mode);
+  press('ArrowUp', mode, true);
+  press('Space', mode);
+  press('Enter', hero);
+  press('Enter');
+  press('Space', {}); // Кнопки звука и ссылки сохраняют собственное действие.
+  assert.deepEqual(calls, [
+    ['hero', -1], ['hero', 1], ['mode', -1, false], ['mode', 1, false],
+    ['mode', -1, true], ['mode', 1, true], ['mode', 1, true], 'play', 'play', 'play',
+  ]);
 });
+
+test('Подсказки огня помещаются на 1280×640 и в узком окне, все буквы есть в шрифте', t => {
+  for (const [hard, device, text, first] of [
+    [false, 'keyboard', 'X или J — огонь, целится сам. Мышь — целишься ты', 'X или J — огонь, целится сам.'],
+    [true, 'keyboard', 'X, J или мышь — огонь вверх. В такт — двойной урон', 'X, J или мышь — огонь вверх.'],
+    [false, 'touch', 'Жми ОГОНЬ в такт музыке: в бит — двойной урон', 'Жми ОГОНЬ в такт музыке:'],
+    [true, 'touch', 'Вставай под тарелку и жми ОГОНЬ в такт', 'Вставай под тарелку и жми'],
+  ]) {
+    assert.equal((hard ? hardHints : hints)[device].fire, text);
+    for (const ch of text + '\u00a0') assert.ok(GLYPHS[ch], ch);
+    for (const [width, height, lines] of [[1280, 640, 1], [380, 620, 2]]) {
+      const scale = Math.floor(Math.min(width / 190, height / 250));
+      const s = make({ W: width / scale, H: height / scale, startBar: 2, hard });
+      assert.equal(s.hint.key, 'fire');
+      const box = drawing(t, s, device)().find(r => r.color === PAL.violet && r.y === Math.round(s.H * .42));
+      assert.equal(box.h, lines * 10 + 5);
+      assert.ok(box.x >= 12 && box.x + box.w <= s.W - 12);
+      assert.equal(box.w, textWidth(lines === 1 ? text : first) + 10);
+    }
+  }
+});
+
+for (const [hard, step, spread, repeats] of [[false, BEAT, 9, 3], [true, BEAT / 2, 10, 6]]) {
+  test(`Удержание стреляет раз в ${step} с, повторное нажатие ждёт 0,8 доли`, () => {
+    const s = make({ hard });
+    assert.equal(s.hard, hard);
+    const held = { fire: true };
+    s.advanceTo(0, held);
+    assert.equal(s.pellets.length, 7);
+    near(Math.atan2(s.pellets[0].vx, -s.pellets[0].vy), -spread * Math.PI / 180);
+    assert.ok(s.pellets.every(p => Math.abs(Math.hypot(p.vx, p.vy) - 640) < 1e-6));
+    for (let n = 1; n <= repeats; n++) {
+      const next = n * step;
+      until(s, next - (hard ? .06 : .18), held);
+      near(s.hero.pump, .5, .08);
+      until(s, next - DT, held);
+      assert.equal(s.stats.shots, n);
+      s.advanceTo(next, held);
+      assert.equal(s.stats.shots, n + 1);
+      assert.equal(s.hero.recoil, 1);
+      assert.equal(s.hero.pump, 0);
+    }
+    const list = s.drainEvents();
+    assert.deepEqual(list.filter(e => e.type === 'shot').map(e => e.onBeat),
+      [true, ...Array(repeats).fill(false)]);
+    assert.equal(list.filter(e => e.type === 'pump').length, repeats);
+    assert.equal(s.stats.accuracyOnBeat, 1 / (1 + repeats));
+    s.advanceTo(s.t + .03);
+    s.advanceTo(s.t + .05, held);
+    assert.equal(events(s, 'dry').length, 1);
+    until(s, 3.8 * BEAT - 2 * DT);
+    s.advanceTo(3.8 * BEAT - DT, held);
+    assert.equal(events(s, 'dry').length, 1);
+    s.advanceTo(s.t);
+    s.advanceTo(3.8 * BEAT, held);
+    assert.equal(events(s, 'shot').length, 1);
+    until(s, 2.2);
+    assert.equal(s.pellets.length, 0);
+    assert.equal(s.combo, 0);
+    assert.equal(s.super.meter, hard ? 20 : 0);
+  });
+}
 
 test('Горячая дробь удваивает урон, бонус за попадание один на выстрел, на дальности урон падает', () => {
   function shoot(t, height, w) {
@@ -305,6 +431,53 @@ test('Мышь подхватывает цель ближе 24, держит д�
   }
 });
 
+test('Дробь летит симметрично вверх при беге, любом положении врагов и курсора', () => {
+  for (const [shells, count, spread] of [[0, 7, 10], [8, 13, 20]]) {
+    for (const move of [-1, 0, 1]) for (const dx of [-100, 0, 100]) {
+      const s = make({ W: 480, hard: true });
+      const aim = { x: s.hero.x + dx, y: move ? 30 : s.GROUND };
+      until(s, .2, { move, aim });
+      s.hero.shells = shells;
+      const e = target(s, dx, 112, 1);
+      s.advanceTo(s.t, { fire: true, move, aim });
+      assert.equal(s.pellets.length, count);
+      assert.deepEqual([s.hero.aim, s.target, s.pointer], [0, null, null]);
+      for (const [i, p] of s.pellets.entries()) {
+        const opposite = s.pellets[count - 1 - i];
+        near(p.x, s.hero.x);
+        near(p.y, s.hero.y - 12);
+        near(p.vx, -opposite.vx);
+        near(p.vy, opposite.vy);
+        near(Math.hypot(p.vx, p.vy), 640);
+        near(Math.atan2(p.vx, -p.vy), spread * Math.PI / 180 * (2 * i / (count - 1) - 1));
+      }
+      const center = s.pellets[Math.floor(count / 2)];
+      assert.equal(center.vx, 0);
+      assert.equal(center.vy, -640);
+      until(s, .38, { move, aim });
+      assert.equal(e.hp, dx ? 1 : 0);
+      assert.equal(s.stats.hits, dx ? 0 : 1);
+      near(s.super.meter, dx ? 20 : 20.6);
+    }
+  }
+});
+
+test('При удержании выстрел тоже идёт вверх. Симуляция не читает aim', () => {
+  const s = make({ W: 480, hard: true });
+  const input = { fire: true, move: 1, get aim() { assert.fail('Прочитан aim'); } };
+  s.advanceTo(0, input);
+  until(s, BEAT - DT, input);
+  target(s, -80, 100);
+  s.advanceTo(BEAT, input);
+  const pellet = s.pellets.at(-4);
+  assert.equal(pellet.vx, 0);
+  near(pellet.x, s.hero.x);
+  assert.equal(pellet.shot.face, 1);
+  s.resize(195, 310);
+  s.advanceTo(s.t, input);
+  assert.deepEqual([s.hero.aim, s.target, s.pointer], [0, null, null]);
+});
+
 test('При 640 пикселях в секунду дробь не пролетает сквозь цель между двумя шагами', () => {
   const s = make();
   s.advanceTo(0, { fire: true });
@@ -321,8 +494,132 @@ test('При 640 пикселях в секунду дробь не пролет
   assert.equal(s.stats.hits, 1);
 });
 
+test('Только на Apple все рабочие холсты получают willReadFrequently без потери настроек', t => {
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => {
+    if (nav) Object.defineProperty(globalThis, 'navigator', nav);
+    else delete globalThis.navigator;
+  });
+  const options = Object.freeze({ alpha: false });
+  const canvas = { getContext: (type, opts) => [type, opts] };
+  for (const vendor of ['Apple Computer, Inc.', 'Google Inc.', undefined]) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { vendor } });
+    const extra = vendor === 'Apple Computer, Inc.' ? { willReadFrequently: true } : {};
+    assert.deepEqual(context2d(canvas), ['2d', extra]);
+    assert.deepEqual(context2d(canvas, options), ['2d', { alpha: false, ...extra }]);
+  }
+});
+
+test('Уменьшается только экранный холст при крупном чётном масштабе на телефоне', t => {
+  const images = [];
+  const canvas = {
+    width: 300, height: 150,
+    getContext(type, options) {
+      if (type === 'webgl') return null;
+      assert.deepEqual(options, { alpha: false });
+      return { drawImage: (...args) => images.push(args) };
+    },
+  };
+  globalThis.document = { createElement: () => ({ getContext() { return { canvas: this }; } }) };
+  t.after(() => { delete globalThis.document; });
+  const touch = { matches: true };
+  const gfx = createGfx(canvas, touch);
+  function check(w, h, scale, div) {
+    gfx.resize(w, h);
+    assert.deepEqual([gfx.scale, gfx.outputScale], [scale, scale / div]);
+    assert.deepEqual([canvas.width, canvas.height], [Math.round(w / div), Math.round(h / div)]);
+    assert.deepEqual([gfx.W, gfx.H], [Math.ceil(w / scale), Math.ceil(h / scale)]);
+    for (const { canvas } of [gfx.ctx, gfx.glow]) {
+      assert.deepEqual([canvas.width, canvas.height], [gfx.W, gfx.H]);
+    }
+  }
+  check(1170, 2340, 6, 2);
+  gfx.present();
+  assert.equal(images.length, 2);
+  for (const image of images) assert.deepEqual(image.slice(1), [0, 0, 585, 1170]);
+  check(1171, 2341, 6, 2);
+  check(780, 1560, 4, 1);
+  check(1365, 2730, 7, 1);
+  check(1560, 3120, 8, 2);
+  gfx.setQuality(2);
+  assert.deepEqual([canvas.width, canvas.height, gfx.outputScale], [390, 780, 2]);
+  assert.deepEqual([gfx.W, gfx.H, gfx.scale], [195, 390, 8]);
+  gfx.setQuality(1);
+  assert.deepEqual([canvas.width, canvas.height, gfx.outputScale], [780, 1560, 4]);
+  gfx.setQuality(2);
+  check(1170, 2340, 6, 2);
+  assert.equal(gfx.quality, 1);
+  touch.matches = false;
+  check(1170, 2340, 6, 1);
+});
+
+function cadence(scale = 4) {
+  const quality = createQuality();
+  let now = 0;
+  function frames(n, dt, playing = true) {
+    let level;
+    for (let i = 0; i < n; i++) level = quality.frame(now += dt, playing, scale);
+    return level;
+  }
+  return { frames, start: quality.start, pause: quality.pause };
+}
+
+test('После 60 кадров нужны два медленных окна на каждую ступень, 10% выигрыша достаточно', () => {
+  const { frames } = cadence();
+  assert.equal(frames(60 + 239, 40), 0);
+  assert.equal(frames(1, 40), 1);
+  assert.equal(frames(239, 36), 1);
+  assert.equal(frames(1, 36), 2);
+  assert.equal(frames(480, 25), 2);
+});
+
+test('Решает медиана, окно в 21 мс прерывает серию, при нечётном масштабе нет второй ступени', () => {
+  const { frames } = cadence(3);
+  frames(60 + 120, 40);
+  frames(60, 12);
+  assert.equal(frames(60, 30), 0);
+  assert.equal(frames(120, 40), 0);
+  frames(61, 16);
+  assert.equal(frames(59, 100), 0);
+  assert.equal(frames(120, 40), 0);
+  assert.equal(frames(120, 40), 1);
+  assert.equal(frames(480, 30), 1);
+});
+
+test('Пауза и скрытая вкладка не дают отсчётов, разрывы больше 250 мс пропускаются', () => {
+  const { frames, pause } = cadence();
+  frames(60 + 120, 33);
+  frames(300, 33, false);
+  frames(1, 150);
+  frames(300, 251);
+  assert.equal(frames(119, 33), 0);
+  assert.equal(frames(1, 33), 1);
+  pause();
+  assert.equal(frames(120, 33), 1);
+  assert.equal(frames(1, 33), 0);
+});
+
+test('При ограничении частоты откат остаётся в силе и в следующей партии', () => {
+  const { frames, start } = cadence();
+  assert.equal(frames(300, 33), 1);
+  assert.equal(frames(119, 33), 1);
+  assert.equal(frames(1, 33), 0);
+  assert.equal(frames(300, 40), 0);
+  start();
+  assert.equal(frames(300, 40), 0);
+});
+
+test('Если второе снижение дало меньше 10%, остаётся первая ступень', () => {
+  const { frames, start } = cadence();
+  assert.equal(frames(300, 40), 1);
+  assert.equal(frames(240, 30), 2);
+  assert.equal(frames(120, 28), 1);
+  start();
+  assert.equal(frames(600, 40), 1);
+});
+
 // Запоминаем прямоугольники игрового слоя. Для фона и спрайтов хватит пустого холста.
-function drawing(t, s) {
+function drawing(t, s, device = 'keyboard') {
   function canvas() {
     const ctx = {
       globalAlpha: 1, fillRect() {}, drawImage() {}, putImageData() {},
@@ -337,6 +634,7 @@ function drawing(t, s) {
   const rects = [], ctx = canvas().getContext();
   ctx.fillRect = (x, y, w, h) => rects.push({ x, y, w, h, color: ctx.fillStyle, alpha: ctx.globalAlpha });
   const view = createView({ W: s.W, H: s.H, ctx, glow: canvas().getContext() });
+  view.hintText = (s.hard ? hardHints : hints)[device];
   return (options = {}) => {
     rects.length = 0;
     view.onEvents(s.drainEvents(), s);
@@ -403,6 +701,51 @@ test('Дробь видна на конце ствола, через 60 пикс
   const last = center();
   assert.equal(last.x + 1, Math.round(p.x));
   assert.equal(last.y + 1, Math.round(p.y));
+});
+
+test('Сложная. Даже над целью нет ни перекрестия, ни уголков', t => {
+  const s = make({ hard: true }), draw = drawing(t, s);
+  const e = target(s, 0, s.GROUND - 100);
+  s.advanceTo(DT, { aim: { x: e.x, y: e.y } });
+  const layer = draw();
+  assert.ok(!layer.some(isCorner));
+  assert.ok(!layer.some(r => r.y === 100 && r.w === 4 && r.h === 1));
+});
+
+test('Ствол следует за взглядом, дробь помнит сторону выстрела и за 60 пикселей выходит на траекторию', t => {
+  for (const face of [-1, 1]) {
+    const s = make({ hard: true }), draw = drawing(t, s);
+    s.advanceTo(.2);
+    s.hero.face = face;
+    s.advanceTo(.2, { fire: true });
+    const p = s.pellets[3], x = s.hero.x;
+    assert.equal(gunOffset(0, face), 6 * face);
+    assert.equal(p.shot.face, face);
+    near(p.x, x);
+    near(p.y, s.hero.y - 12);
+    function check(offset) {
+      const layer = draw({ reducedFx: true });
+      const barrel = layer.filter(r => r.color === PAL.steel);
+      assert.ok(barrel.length > 1);
+      for (const r of barrel) assert.equal(r.x + 1, Math.round(s.hero.x) + 6 * s.hero.face);
+      const center = layer.filter(r => r.color === PAL.goldL && r.w === 2 && r.h === 2)[3];
+      near(p.x, x);
+      assert.equal(center.x + 1, Math.round(x + offset * face));
+      return center.y + 1;
+    }
+    const muzzle = check(6);
+    assert.equal(muzzle, Math.round(p.y - 8));
+    // На выстреле камера поднимается на один пиксель.
+    const flash = draw().find(r => r.color === PAL.paper && r.w === 3 && r.h === 3);
+    assert.equal(flash.x + 1, Math.round(x) + 6 * face);
+    assert.equal(flash.y + 2, muzzle - 6);
+    until(s, .25, { move: -face });
+    assert.equal(s.hero.face, -face);
+    assert.equal(p.shot.face, face);
+    check(6 * (1 - 32 / 60));
+    until(s, .3, { move: -face });
+    assert.equal(check(0), Math.round(p.y));
+  }
 });
 
 test('Бита отбивает все лучи в радиусе. Фиолетовый луч пробивает две цели по одному разу', () => {
@@ -472,6 +815,24 @@ test('Парирование работает до вспышки, точно в
     until(s, s.t + .06);
     assert.ok(!s.beams.includes(beam));
   }
+});
+
+test('Сложная. Начальный заряд, отражение, парирование, убийство и попадание в такт', () => {
+  const s = make({ hard: true });
+  assert.equal(s.super.meter, 20);
+  bolt(s);
+  s.advanceTo(DT, { bat: true });
+  assert.equal(s.super.meter, 22);
+  s.beams.push({ x: s.hero.x, y0: 30, y1: s.GROUND, state: 'live', w: 13, k: 0 });
+  s.advanceTo(2 * DT);
+  assert.equal(s.stats.parries, 1);
+  assert.equal(s.super.meter, 32);
+  until(s, 2 * BEAT);
+  target(s, 0, 100, 1);
+  s.advanceTo(s.t, { fire: true });
+  until(s, s.t + .2);
+  assert.equal(s.stats.kills, 1);
+  near(s.super.meter, 32 + 1 + .6);
 });
 
 test('Неотбитая колонна живёт 1,25 доли, наносит урон один раз. Зонт её блокирует', () => {
@@ -604,6 +965,22 @@ test('После прямого попадания строй на время с
     const list = s.drainEvents();
     assert.ok(list.some(e => e.type === 'enemyFire'));
     assert.equal(list.some(e => e.type === 'beamWarn'), !!loop);
+  }
+});
+
+test('Передышка длится девять тактов, на сложной пять или семь в зависимости от ширины', () => {
+  const warning = 16.5 * BAR;
+  for (const [hard, W, bars] of [[false, 299, 9], [true, 299, 5], [true, 300, 7]]) {
+    // Предупреждение проектора ровно в конце передышки или за шаг до конца.
+    for (const delay of [0, DT]) {
+      const s = make({ hard, W, startBar: (warning - DT + delay) / BAR - bars });
+      bolt(s);
+      s.advanceTo(s.t + DT);
+      assert.equal(s.stats.damageTaken, 1);
+      s.hero.inv = DURATION;
+      until(s, warning);
+      assert.equal(events(s, 'beamWarn').length, delay === 0 ? 1 : 0);
+    }
   }
 });
 
@@ -802,8 +1179,10 @@ test('Урон ограничен с первого выстрела, попад
 });
 
 test('Последний удар убивает босса ровно на границе фразы, за шаг до неё ещё рано', () => {
-  for (const [startBar, bars, hp] of [[46, 5, 110], [82, 9, 260]]) {
-    const s = make({ startBar }), boss = s.boss;
+  for (const [hard, startBar, bars, hp] of [
+    [false, 46, 5, 110], [false, 82, 9, 260], [true, 46, 5, 82], [true, 82, 9, 220],
+  ]) {
+    const s = make({ startBar, hard }), boss = s.boss;
     const end = (startBar + bars) * BAR;
     s.hero.inv = DURATION;
     assert.equal(boss.maxHp, hp);
@@ -814,7 +1193,7 @@ test('Последний удар убивает босса ровно на гр
       }
       s.advanceTo(s.t + DT);
     }
-    hit(hp / 5);
+    hit(Math.ceil(hp / 5));
     near(boss.hp, hp * DT / (bars * BAR));
     assert.deepEqual(s.stats.bossesKilled, []);
     hit(1);
@@ -826,12 +1205,13 @@ test('Последний удар убивает босса ровно на гр
 
 test('У каждого босса три фазы. Смерть убирает снаряды, цепочка взрывов длится четыре доли', () => {
   for (const [startBar, id, bars] of [[46, 'cup', 5], [82, 'pot', 9]]) {
-    const s = make({ startBar });
+    const s = make({ startBar, hard: true });
     s.hero.inv = DURATION;
     const boss = s.boss;
     for (let i = 0; i < 13 * BAR / DT && boss.hp > 0; i++) {
       const before = boss.hp;
-      s.advanceTo(startBar * BAR + i * DT, { fire: i % 48 === 0 });
+      const dx = boss.x - s.hero.x;
+      s.advanceTo(startBar * BAR + i * DT, { move: Math.abs(dx) > 3 ? Math.sign(dx) : 0, fire: i % 48 === 0 });
       assert.ok(boss.hp <= before);
       assert.ok(boss.hp >= boss.maxHp * (1 - i * DT / (bars * BAR)) - 1e-7);
       assert.equal(boss.phase, boss.hp <= boss.maxHp / 3 ? 3 : boss.hp <= boss.maxHp * 2 / 3 ? 2 : 1);
@@ -1324,12 +1704,12 @@ test('Поворот во время входа переносит строй и
 
 test('На высоком телефоне с земли можно пробить нижний ряд и сбить тарелку в верхнем', () => {
   for (const [W, H] of [[216, 340], [225, 356]]) {
-    const s = make({ W, H, startBar: 6 });
+    const s = make({ W, H, startBar: 6, hard: true });
     const start = s.t, upper = s.enemies[Math.floor(s.enemies.length / 4)];
     assert.equal(upper.row, 0);
     for (let beat = 2; beat <= 6; beat++) {
-      until(s, start + beat * BEAT, { aim: upper });
-      s.advanceTo(s.t, { fire: true, aim: upper });
+      until(s, start + beat * BEAT);
+      s.advanceTo(s.t, { fire: true });
     }
     assert.equal(s.hero.y, s.GROUND);
     assert.equal(upper.hp, 0);

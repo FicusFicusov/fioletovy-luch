@@ -92,8 +92,13 @@ export function drawPostcard(art, sim, best, url) {
   line('ФИОЛЕТОВЫЙ', 60, 9, PAL.lilac);
   logo(ctx);
   line(formatScore(sim.score), 660, 18);
-  line('Сбито тарелок: ' + sim.stats.kills, 864, 8);
-  line('Рекорд: ' + formatScore(best), 960, 8, PAL.goldL);
+  let y = 864;
+  if (sim.hard) {
+    line('СЛОЖНАЯ', y, 8);
+    y += 96;
+  }
+  line('Сбито тарелок: ' + sim.stats.kills, y, 8);
+  line('Рекорд: ' + formatScore(best), y + 96, 8, PAL.goldL);
   ctx.fillStyle = 'rgb(11 4 32 / 88%)';
   ctx.fillRect(0, 1788, postcard.width, 132);
   line(TRACK.title + ' — ' + TRACK.artist, 1806, 5);

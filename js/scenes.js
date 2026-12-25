@@ -1,5 +1,6 @@
 // Фоны: четыре Петербурга. Всё рисуется кодом один раз в холсты, оживает в animBack/animFront.
 import { PAL, buildArt } from './art.js';
+import { context2d } from './gfx.js';
 
 const LOOK = {
   fortress: { sky: ['#0B0420', '#160A3A', '#2A1470', '#4A22A8', '#7A3BC8'], far: '#2C1674', mid: '#1C0D4C', dark: '#130838', lit: '#5B2BD0', win: '#F2B33D', stars: 1, water: '#1B0C4E' },
@@ -13,7 +14,7 @@ const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const rng = (s) => () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
 
 function skyCanvas(W, H, hz, stops) {
-  const c = mk(W, H), x = c.getContext('2d'), im = x.createImageData(W, H), col = stops.map(rgb), n = col.length - 1;
+  const c = mk(W, H), x = context2d(c), im = x.createImageData(W, H), col = stops.map(rgb), n = col.length - 1;
   for (let j = 0; j < H; j++) {
     const k = Math.min(.9999, Math.pow(Math.min(1, j / hz), 1.35)) * n, a = Math.floor(k), f = k - a;
     for (let i = 0; i < W; i++) { const p = col[a + (f > BAYER[(j & 3) * 4 + (i & 3)] ? 1 : 0)], o = (j * W + i) * 4; im.data[o] = p[0]; im.data[o + 1] = p[1]; im.data[o + 2] = p[2]; im.data[o + 3] = 255; }
@@ -23,7 +24,7 @@ function skyCanvas(W, H, hz, stops) {
 }
 
 class Pen { // рисует сразу в город и в слой света
-  constructor(W, H) { this.c = mk(W, H); this.x = this.c.getContext('2d'); this.g = mk(W, H); this.gx = this.g.getContext('2d'); }
+  constructor(W, H) { this.c = mk(W, H); this.x = context2d(this.c); this.g = mk(W, H); this.gx = context2d(this.g); }
   r(x, y, w, h, col) { this.x.fillStyle = col; this.x.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
   e(x, y, w, h, col, a = 1) { this.gx.globalAlpha = a; this.gx.fillStyle = col; this.gx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); this.gx.globalAlpha = 1; }
   l(x, y, w, h, col, a = 1) { this.r(x, y, w, h, col); this.e(x, y, w, h, col, a); }
@@ -109,7 +110,7 @@ export function buildScene(id, W, H, GROUND) {
   art = art || buildArt();
   const L = LOOK[id] || LOOK.fortress, hz = GROUND - 30, wide = W >= 260, rand = rng(id.length * 977 + 13);
   const k = Math.max(.72, Math.min(1.5, (hz - 40) / 215)) * (wide ? 1.12 : 1), p = new Pen(W, H);
-  const sky = skyCanvas(W, H, hz, L.sky), sx = sky.getContext('2d');
+  const sky = skyCanvas(W, H, hz, L.sky), sx = context2d(sky);
   const stars = [];
   for (let i = 0; i < W * H / 900 * L.stars; i++) stars.push([rand() * W | 0, rand() * hz * .75 | 0, rand() * 6.28, rand() < .15]);
   // длинные плоские облака

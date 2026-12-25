@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
 const prefix = 'luch:' + scope + ':';
-const version = prefix + 'v3';
+const version = prefix + 'v4';
 const files = [
   'index.html', 'css/style.css', 'manifest.webmanifest',
   'js/main.js', 'js/ui.js', 'js/input.js', 'js/share.js', 'js/song.js', 'js/audio.js',
@@ -12,7 +12,7 @@ const files = [
 
 async function precache(cache, file) {
   const url = new URL(file, scope).href;
-  if (file !== 'assets/luch.ogg') return cache.add(url);
+  if (file !== 'assets/luch.ogg') return cache.add(new Request(url, { cache: 'no-cache' }));
   // Песня уже загружена игрой. Берём её из старого кеша или из HTTP-кеша без сети.
   const song = await caches.match(url);
   if (song) return cache.put(url, song);

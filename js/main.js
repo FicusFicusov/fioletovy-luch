@@ -1,11 +1,11 @@
 import { BAR, BEAT, BARS, DURATION, sectionAt } from './song.js';
 import { audio } from './audio.js';
 import { createSim, WARN_BEATS } from './sim.js';
-import { createGfx } from './gfx.js';
+import { createGfx, createQuality } from './gfx.js';
 import { createView } from './view.js';
 import { buildArt } from './art.js';
-import { createInput, hints } from './input.js';
-import { createUI } from './ui.js';
+import { createInput, hints, hardHints } from './input.js';
+import { createUI, withFps } from './ui.js';
 import { sharePostcard } from './share.js';
 
 function get(key) {
@@ -26,8 +26,13 @@ const touch = matchMedia('(pointer: coarse)');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 let hero = [query.get('hero'), get('luch.hero'), 'speed'].find(kind => kinds.includes(kind));
 let lessFx = get('luch.fx') === '1';
-let best = Number(get('luch.best'));
-if (!Number.isSafeInteger(best) || best < 0) best = 0;
+const bestKeys = { normal: 'luch.best', hard: 'luch.best.hard' };
+const best = {};
+for (const [mode, key] of Object.entries(bestKeys)) {
+  const value = Number(get(key));
+  best[mode] = Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+let mode = [query.get('mode'), get('luch.mode'), 'normal'].find(value => Object.hasOwn(bestKeys, value));
 
 // Отладочная тишина действует только до закрытия страницы.
 if ((auto || query.get('mute') === '1') && !audio.muted) {
@@ -41,7 +46,8 @@ if ((auto || query.get('mute') === '1') && !audio.muted) {
 
 const arena = document.getElementById('arena');
 const canvas = document.getElementById('game');
-const gfx = createGfx(canvas);
+const gfx = createGfx(canvas, touch);
+const quality = createQuality();
 const view = createView(gfx);
 const art = buildArt();
 let state = 'loading', sim = null, sample = false;
@@ -69,9 +75,16 @@ const ui = createUI(art, {
     view.setHero(hero);
     uiSound('ui');
   },
+  mode(value) {
+    if (mode === value) return;
+    mode = value;
+    save('luch.mode', mode);
+    showMode();
+    uiSound('ui');
+  },
   restart: () => start(0),
   checkpoint: () => start(sectionAt(sim.bar).bar),
-  share: () => sharePostcard(art, sim, Math.max(best, sim.score), ui.toast),
+  share: () => sharePostcard(art, sim, Math.max(best[mode], sim.score), ui.toast),
   change() {
     audio.stop();
     uiSound('uiBack');
@@ -82,11 +95,22 @@ const ui = createUI(art, {
   },
 });
 const input = createInput(canvas, document.getElementById('deck'), {
-  state: () => state, sound, step: ui.step, play, repeat,
+  state: () => state, sound, step: ui.step, stepMode: ui.stepMode, play, repeat,
   pause: () => state === 'pause' ? resume() : pause(),
 });
 
 window.__luch = { get sim() { return sim; }, view, audio, gfx, get state() { return state; } };
+
+function showMode() {
+  ui.setMode(mode);
+  // Если у одного режима ещё нет рекорда, оставляем место, чтобы кнопки не сдвигались.
+  ui.best(best[mode], best.normal || best.hard);
+}
+
+function updateHints() {
+  const texts = mode === 'hard' ? hardHints : hints;
+  view.hintText = touch.matches ? texts.touch : texts.keyboard;
+}
 
 function preferences() {
   frame.reducedFx = motion.matches || lessFx;
@@ -119,7 +143,7 @@ function resize() {
     r: Math.ceil((inset('right') + 54) * unit),
     t: Math.ceil(inset('top') * unit),
   };
-  view.hintText = touch.matches ? hints.touch : hints.keyboard;
+  updateHints();
   input.resize(rect, unit);
   sim?.resize(gfx.W, gfx.H);
   view.resize();
@@ -182,8 +206,10 @@ function beginRun(startBar, loop, score) {
   sample = ended = false;
   sim = null;
   lastBeat = -1;
+  quality.start();
+  updateHints();
   show('play');
-  sim = createSim({ W: gfx.W, H: gfx.H, hero, loop, startBar });
+  sim = createSim({ W: gfx.W, H: gfx.H, hero, loop, startBar, hard: mode === 'hard' });
   sim.score = score;
   if (auto) clockStart = performance.now() - startBar * BAR * 1000;
   else audio.play(startBar);
@@ -240,11 +266,11 @@ function finish() {
     if (sim.status === 'won') audio.victory();
     else audio.tapeStop();
   }
-  const record = sim.score > best;
+  const record = sim.score > best[mode];
   if (record && !sample && !auto && !god) {
-    best = sim.score;
-    save('luch.best', best);
-    ui.best(best);
+    best[mode] = sim.score;
+    save(bestKeys[mode], sim.score);
+    showMode();
   }
   show('result');
   ui.showResult(sim, record);
@@ -252,7 +278,7 @@ function finish() {
 
 function preview(won) {
   sample = true;
-  sim = createSim({ W: gfx.W, H: gfx.H, hero, startBar: won ? BARS : 34 });
+  sim = createSim({ W: gfx.W, H: gfx.H, hero, startBar: won ? BARS : 34, hard: mode === 'hard' });
   sim.drainEvents();
   sim.score = 12400;
   sim.status = won ? 'won' : 'dead';
@@ -353,17 +379,25 @@ function tick(now) {
   }
   frame.beat = frame.songT / BEAT;
   frame.level = audio.level();
+  const level = quality.frame(now, state === 'play' && !document.hidden && gfx.webgl, gfx.baseScale);
+  if (level !== gfx.quality) gfx.setQuality(level);
   gfx.begin();
   const fx = view.draw(sim, frame);
   gfx.present(fx);
   if (frame.attract) ui.drawTitle(frame);
-  requestAnimationFrame(tick);
+  requestAnimationFrame(animate);
 }
 
 audio.onended(() => { if (state === 'play') ended = true; });
 window.addEventListener('blur', interrupt);
 window.addEventListener('pagehide', interrupt);
-document.addEventListener('visibilitychange', () => { if (document.hidden) interrupt(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    // В скрытой вкладке может не прийти ни одного кадра.
+    quality.pause();
+    interrupt();
+  }
+});
 window.addEventListener('resize', resize);
 new ResizeObserver(resize).observe(arena);
 touch.addEventListener('change', resize);
@@ -372,9 +406,10 @@ motion.addEventListener('change', preferences);
 resize();
 ui.setHero(hero);
 view.setHero(hero);
-ui.best(best);
+showMode();
 preferences();
 if (shot === 'result' || shot === 'won') preview(shot === 'won');
 else if (auto) start(initialBar);
 else loadSong();
-requestAnimationFrame(tick);
+const animate = query.get('fps') === '1' ? withFps(tick, canvas, gfx) : tick;
+requestAnimationFrame(animate);

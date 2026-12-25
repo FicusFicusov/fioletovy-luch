@@ -1,5 +1,6 @@
 // Пиксельный текст на игровом холсте. Рисунок букв — tools/glyphs.txt.
 import { GLYPHS } from './glyphs.js';
+import { context2d } from './gfx.js';
 
 const cache = new Map();
 const glyphOf = (ch) => GLYPHS[ch] || GLYPHS['?'];
@@ -12,7 +13,7 @@ function bake(ch, color) {
   const g = glyphOf(ch), w = g[0].length;
   c = document.createElement('canvas');
   c.width = w; c.height = 9;
-  const x = c.getContext('2d');
+  const x = context2d(c);
   x.fillStyle = color;
   for (let r = 0; r < 9; r++) for (let i = 0; i < w; i++) if (g[r][i] === '#') x.fillRect(i, r, 1, 1);
   if (cache.size > 1500) cache.clear();

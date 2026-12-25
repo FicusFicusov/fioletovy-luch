@@ -1,4 +1,6 @@
 // Палитра и вся пиксельная графика: герои, враги, фарфоровые боссы, предметы.
+import { context2d } from './gfx.js';
+
 export const PAL = {
   ink: '#0B0420', night: '#160A3A', indigo: '#24115C', violet: '#3A1A8C', purple: '#5B2BD0',
   uv: '#7B3FF2', orchid: '#A56BFF', lilac: '#CDB0FF', paper: '#F3EAFF',
@@ -11,9 +13,12 @@ export const PAL = {
   denim: '#5578EE', denimD: '#3448A8', wood: '#B4623A', woodD: '#74362E', steel: '#B9B4DC', green: '#4FB477',
 };
 
-export const gunOffset = a => 5 * Math.max(-1, Math.min(1, a / .25));
+// В сложной партии вертикальный ствол держим сбоку. При победе поза общая.
+export const gunOffset = (aim, side = 0) => side && !aim ? 6 * side : 5 * Math.max(-1, Math.min(1, aim / .25));
+// От точки выстрела до среза ствола с учётом отдачи.
+export const muzzleOffsetY = (h, beat, aim = 0) => heroBob(h.state, h.runPhase, beat) + 1 - 9 * Math.cos(aim);
 
-export function heroBob(state, runPhase, beat) {
+function heroBob(state, runPhase, beat) {
   if (state === 'run') return Math.floor(runPhase || 0) & 1;
   return beat - Math.floor(beat) < .3 ? 1 : 0;
 }
@@ -357,7 +362,7 @@ const rows = (s) => s.replace(/^\n/, '').split('\n');
 
 function bakeRows(list, map = KEY, only = null) {
   const h = list.length, w = Math.max(...list.map((r) => r.length));
-  const c = mk(w, h), x = c.getContext('2d');
+  const c = mk(w, h), x = context2d(c);
   list.forEach((r, y) => { for (let i = 0; i < r.length; i++) {
     const ch = r[i];
     if (ch === '.' || ch === ' ' || (only && !only.has(ch))) continue;
@@ -366,13 +371,13 @@ function bakeRows(list, map = KEY, only = null) {
   return c;
 }
 function silhouette(src, color) {
-  const c = mk(src.width, src.height), x = c.getContext('2d');
+  const c = mk(src.width, src.height), x = context2d(c);
   x.drawImage(src, 0, 0); x.globalCompositeOperation = 'source-in'; x.fillStyle = color; x.fillRect(0, 0, c.width, c.height);
   return c;
 }
 // Тёмная обводка в один пиксель: фигуры читаются на любом фоне
 function outline(src, color = PAL.ink) {
-  const c = mk(src.width + 2, src.height + 2), x = c.getContext('2d'), s = silhouette(src, color);
+  const c = mk(src.width + 2, src.height + 2), x = context2d(c), s = silhouette(src, color);
   for (const [dx, dy] of [[0, 1], [2, 1], [1, 0], [1, 2]]) x.drawImage(s, dx, dy);
   x.drawImage(src, 1, 1);
   return c;
@@ -380,7 +385,7 @@ function outline(src, color = PAL.ink) {
 
 // ——— Фарфор: белый корпус, кобальтовая сетка, золото в узлах ———
 function porcelain(w, h, inside, { net = 8, rim = [], glow = null, bend = 0.5 } = {}) {
-  const c = mk(w, h), x = c.getContext('2d'), g = mk(w, h), gx = g.getContext('2d');
+  const c = mk(w, h), x = context2d(c), g = mk(w, h), gx = context2d(g);
   const put = (X, i, j, col) => { X.fillStyle = col; X.fillRect(i, j, 1, 1); };
   for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
     const part = inside(i, j);
@@ -490,15 +495,16 @@ export function buildArt() {
     S[name] = frames.map((f) => {
       const r = rows(f), base = bakeRows(r), c = name === 'heartOff' || name === 'shard' ? base : outline(base);
       const o = c === base ? 0 : 1, g0 = bakeRows(r, KEY, EMIT), g = mk(c.width, c.height);
-      g.getContext('2d').drawImage(g0, o, o);
+      context2d(g).drawImage(g0, o, o);
       return { c, g, w: silhouette(c, PAL.paper) };
     });
   }
-  const fromP = (arr) => arr.map(({ c, g }) => { const oc = outline(c), og = mk(oc.width, oc.height); og.getContext('2d').drawImage(g, 1, 1); return { c: oc, g: og, w: silhouette(oc, PAL.paper) }; });
+  const fromP = (arr) => arr.map(({ c, g }) => { const oc = outline(c), og = mk(oc.width, oc.height); context2d(og).drawImage(g, 1, 1); return { c: oc, g: og, w: silhouette(oc, PAL.paper) }; });
   S.projector = fromP(drawProjector()); S.cup = fromP(drawCup()); S.pot = fromP(drawPot());
-  S.spark = [{ c: silhouette(mk(1, 1), PAL.paper), g: mk(1, 1), w: mk(1, 1) }];
+  const empty = context2d(mk(1, 1)).canvas;
+  S.spark = [{ c: empty, g: empty, w: empty }];
   for (const id of ['cup', 'pot']) { // трещины по мере боя
-    S[id + 'Crack'] = [1, 2].map((n) => { const c = mk(S[id][0].c.width, S[id][0].c.height), x = c.getContext('2d');
+    S[id + 'Crack'] = [1, 2].map((n) => { const c = mk(S[id][0].c.width, S[id][0].c.height), x = context2d(c);
       CRACKS[id].slice(0, n).flat().forEach(([a, b, d, e]) => { pline(x, a + 1, b + 1, d + 1, e + 1, PAL.ink); pline(x, a + 2, b + 1, d + 2, e + 1, PAL.pink); }); return c; });
   }
 
@@ -508,7 +514,7 @@ export function buildArt() {
     const [p, q, w] = PANTS[kind], lk = { ...KEY, P: p, Q: q, W: w };
     H[kind] = {};
     for (const [fr, src] of Object.entries(LEGS)) for (const bob of [0, 1]) {
-      const c = mk(16, 28), x = c.getContext('2d');
+      const c = mk(16, 28), x = context2d(c);
       x.drawImage(bakeRows(rows(src), lk), 1, 20);
       x.drawImage(bakeRows(rows(TORSOS[kind])), 1, 13 + bob);
       x.drawImage(bakeRows(rows(HEADS[kind])), 2, 1 + bob);
@@ -576,7 +582,8 @@ export function buildArt() {
       ctx.drawImage(blink ? img.w : img.c, -9, -29);
       ctx.restore();
       const a = o.state === 'win' ? .45 * face : (o.aim || 0);
-      if (!swinging) art.gun(ctx, x + gunOffset(a), cy + 2, a, o.recoil || 0, o.pump || 0);
+      const dx = gunOffset(a, o.hard ? face : 0);
+      if (!swinging) art.gun(ctx, x + dx, cy + 2, a, o.recoil || 0, o.pump || 0);
       else {
         const k = 1 - Math.pow(1 - o.batT, 2), A = (-2.3 + k * 4.4) * face, r = o.reach || 22;
         for (let i = 14; i > 0; i--) { // след удара

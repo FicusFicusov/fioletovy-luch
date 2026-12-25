@@ -22,6 +22,11 @@ export const hints = {
   },
 };
 
+export const hardHints = {
+  touch: { ...hints.touch, fire: 'Вставай под тарелку и жми ОГОНЬ в такт' },
+  keyboard: { ...hints.keyboard, fire: 'X, J или мышь — огонь вверх. В такт — двойной урон' },
+};
+
 export function createInput(canvas, deck, actions) {
   const keyboard = new Set(), fingers = new Map(), taps = new Set();
   const aim = { x: 0, y: 0 };
@@ -69,8 +74,14 @@ export function createInput(canvas, deck, actions) {
         tap(keys[code]);
       }
     } else if ((state === 'title' || state === 'loading') && code.startsWith('Arrow')) {
-      if (!event.repeat) actions.step(code === 'ArrowLeft' || code === 'ArrowUp' ? -1 : 1);
-    } else if (state === 'title' && !interactive && (code === 'Enter' || code === 'Space')) {
+      if (!event.repeat) {
+        const inMode = !!interactive?.dataset.mode;
+        const delta = code === 'ArrowLeft' || code === 'ArrowUp' ? -1 : 1;
+        if (inMode || code === 'ArrowUp' || code === 'ArrowDown') actions.stepMode(delta, inMode);
+        else actions.step(delta);
+      }
+    } else if (state === 'title' && (code === 'Enter' || code === 'Space') &&
+        (!interactive || interactive.dataset.hero || interactive.dataset.mode)) {
       if (!event.repeat) actions.play();
     } else if (state === 'result' && (code === 'KeyR' || (code === 'Enter' && !interactive))) {
       if (!event.repeat) actions.repeat();
